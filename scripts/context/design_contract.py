@@ -139,7 +139,24 @@ AUDIT_CODE_RULES = (
     ("UI_UNCLIPPED_PANEL_OVERLAP", ("desktop", "mobile", "web"), UI_UNCLIPPED_PANEL_OVERLAP_RE),
 )
 LOCALIZATION_CALL = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*L10n\.(?:tr|format)|NSLocalizedString|LocalizedStringKey|String\s*\(\s*localized|localized)\s*(?:\(|:)\s*\"([a-z0-9_]+(?:\.[a-z0-9_]+)+(?:\s*%[@lld]+)?)\"", re.I)
-FORMAT_SPECIFIER = re.compile(r"%(?:@|lld|ld|d|f|s)")
+FORMAT_SPECIFIER = re.compile(r"%(?:\d+\$)?(?:\.\d+)?(?:@|lld|ld|d|u|f|s)")
+
+
+def _normalized_format_specifiers(text: str) -> list[tuple[int, str]]:
+    specifiers: list[tuple[int, str]] = []
+    implicit_index = 1
+    for match in re.finditer(
+        r"%(?:(?P<pos>\d+)\$)?(?:\.\d+)?(?P<conv>@|lld|ld|d|u|f|s)",
+        text,
+    ):
+        pos_group = match.group("pos")
+        if pos_group is not None:
+            position = int(pos_group)
+        else:
+            position = implicit_index
+            implicit_index += 1
+        specifiers.append((position, match.group("conv")))
+    return sorted(specifiers)
 
 
 @dataclass(frozen=True)
@@ -987,25 +1004,57 @@ def audit_l10n(root: Path, paths: Sequence[str], locales: Sequence[str]) -> list
     xcstrings = _audit_paths(root, paths, {".xcstrings"})
     source_paths = [path for path in _audit_paths(root, paths, SUPPORTED_SUFFIXES | {".m", ".mm", ".plist"}) if not _is_skipped_source(root, path)]
     registered: set[str] = set()
+    key_locale_values: dict[str, dict[str, str]] = {}
+    key_invalid: set[str] = set()
     for path in xcstrings:
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             findings.append(DesignViolation(path.as_posix(), 0, "L10N-INVALID-XCSTRINGS", "invalid localization catalog"))
             continue
+        if not isinstance(document, dict) or not isinstance(document.get("strings", {}), dict):
+            findings.append(DesignViolation(path.as_posix(), 0, "L10N-INVALID-XCSTRINGS", "invalid localization catalog"))
+            continue
         for key, entry in document.get("strings", {}).items():
             registered.add(key)
             localizations = entry.get("localizations", {}) if isinstance(entry, dict) else {}
+            if not isinstance(localizations, dict):
+                key_invalid.add(key)
+                localizations = {}
             missing = [locale for locale in locales if locale not in localizations]
             if missing:
+                key_invalid.add(key)
                 findings.append(DesignViolation(path.as_posix(), 0, "L10N-MISSING-LOCALE", f"{key}: missing {', '.join(missing)}"))
-            source = localizations.get("en", {}).get("stringUnit", {}).get("value", key) if isinstance(localizations, dict) else key
+            en_entry = localizations.get("en")
+            en_unit = en_entry.get("stringUnit") if isinstance(en_entry, dict) else None
+            en_value = en_unit.get("value") if isinstance(en_unit, dict) and isinstance(en_unit.get("value"), str) else None
+            source = en_value if en_value is not None and en_value.strip() else key
+            recorded = key_locale_values.setdefault(key, {})
             for locale, localized in localizations.items():
-                value = localized.get("stringUnit", {}).get("value", "") if isinstance(localized, dict) else ""
-                if "." in key and value == key:
+                string_unit = localized.get("stringUnit") if isinstance(localized, dict) else None
+                raw_value = string_unit.get("value") if isinstance(string_unit, dict) else None
+                value = raw_value if isinstance(raw_value, str) else ""
+                stripped = value.strip()
+                recorded[locale] = stripped
+                if not stripped or ("." in key and (value == key or stripped == key)):
+                    key_invalid.add(key)
                     findings.append(DesignViolation(path.as_posix(), 0, "L10N-RAW-KEY-LEAK", f"{key}: {locale}"))
-                if FORMAT_SPECIFIER.findall(str(source)) != FORMAT_SPECIFIER.findall(str(value)):
+                elif stripped == key:
+                    key_invalid.add(key)
+                if stripped and _normalized_format_specifiers(str(source)) != _normalized_format_specifiers(str(value)):
                     findings.append(DesignViolation(path.as_posix(), 0, "L10N-FORMAT-MISMATCH", f"{key}: {locale}"))
+    valid_localized_keys: set[str] = set()
+    for key in registered:
+        if key in key_invalid:
+            continue
+        recorded = key_locale_values.get(key, {})
+        if locales:
+            if any(locale not in recorded for locale in locales):
+                continue
+        elif not recorded:
+            continue
+        if all(val and val != key for val in recorded.values()):
+            valid_localized_keys.add(key)
     for path in source_paths:
         try:
             content = path.read_text(encoding="utf-8")
@@ -1021,7 +1070,10 @@ def audit_l10n(root: Path, paths: Sequence[str], locales: Sequence[str]) -> list
             if key and key not in registered:
                 findings.append(DesignViolation(path.as_posix(), content.count("\n", 0, match.start()) + 1, "L10N-UNREGISTERED-KEY", key))
         for match in re.finditer(r"\b(?:Text|Label)\s*\(\s*[\"']([a-z0-9_]+(?:\.[a-z0-9_]+)+)[\"']", content, re.I):
-            findings.append(DesignViolation(path.as_posix(), content.count("\n", 0, match.start()) + 1, "L10N-RAW-KEY-LEAK", match.group(1)))
+            key = match.group(1)
+            if key in valid_localized_keys:
+                continue
+            findings.append(DesignViolation(path.as_posix(), content.count("\n", 0, match.start()) + 1, "L10N-RAW-KEY-LEAK", key))
     return findings
 
 
@@ -1105,33 +1157,125 @@ def check_edge_clipping(path: Path, expected_width: Optional[str], scale: float,
     return errors
 
 
+_SCROLL_CONTAINER_ROLES = frozenset({"scroll", "scrollView", "list"})
+_BACKGROUND_LAYER_ROLES = frozenset(
+    {"background", "chrome", "glass", "cardBackground", "decorative"}
+)
+_TRUNCATION_FORBIDDEN_ROLES = frozenset({"metric", "title", "pill"})
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _node_has_role(node: dict[str, Any], roles: frozenset[str]) -> bool:
+    return node.get("role") in roles or node.get("kind") in roles
+
+
+def _node_is_visible(node: dict[str, Any]) -> bool:
+    return node.get("hidden") is not True and node.get("visible", True) is not False
+
+
+def _node_in_scrollable_context(node: dict[str, Any]) -> bool:
+    cursor: Optional[dict[str, Any]] = node
+    while isinstance(cursor, dict):
+        if cursor.get("scrollable") is True or _node_has_role(cursor, _SCROLL_CONTAINER_ROLES):
+            return True
+        cursor = cursor.get("_parent")
+    return False
+
+
 def audit_geometry(path: Path, platform: str) -> list[str]:
-    try: document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error: return [f"GEOM_INVALID: {error}"]
-    viewport = float(document.get("viewportWidth", document.get("viewport", {}).get("width", 0)))
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return [f"GEOM_INVALID: {error}"]
+    if not isinstance(document, dict) or not document:
+        return ["GEOM_EMPTY_TREE"]
+    viewport_obj = document.get("viewport")
+    viewport_dict = viewport_obj if isinstance(viewport_obj, dict) else {}
+    viewport = _safe_float(document.get("viewportWidth", viewport_dict.get("width", 0)))
+    viewport_height = _safe_float(document.get("viewportHeight", viewport_dict.get("height", 0)))
     nodes: list[dict[str, Any]] = []
+
     def visit(value: Any, parent: Optional[dict[str, Any]] = None) -> None:
         if isinstance(value, dict):
+            current_parent = parent
             if isinstance(value.get("frame"), dict):
-                item = dict(value); item["_parent"] = parent; nodes.append(item)
-            for child in value.get("children", []): visit(child, value)
+                item = dict(value)
+                item["_parent"] = parent
+                nodes.append(item)
+                current_parent = item
+            elif value is not document:
+                wrapper = dict(value)
+                wrapper["_parent"] = parent
+                current_parent = wrapper
+            for list_key in ("nodes", "children"):
+                child_list = value.get(list_key)
+                if isinstance(child_list, list):
+                    for child in child_list:
+                        visit(child, current_parent)
         elif isinstance(value, list):
-            for child in value: visit(child, parent)
-    visit(document)
+            for child in value:
+                visit(child, parent)
+
+    visit(document, document)
+    if viewport <= 0 or not nodes:
+        return ["GEOM_EMPTY_TREE"]
     errors: list[str] = []
     for node in nodes:
-        frame = node["frame"]; x, y = float(frame.get("minX", frame.get("x", 0))), float(frame.get("minY", frame.get("y", 0))); width, height = float(frame.get("width", 0)), float(frame.get("height", 0)); max_x, max_y = x + width, y + height
-        if viewport and (x < 0 or max_x > viewport): errors.append("GEOM_VIEWPORT_OVERFLOW")
+        frame = node["frame"]
+        x = _safe_float(frame.get("minX", frame.get("x", 0)))
+        y = _safe_float(frame.get("minY", frame.get("y", 0)))
+        width = _safe_float(frame.get("width", 0))
+        height = _safe_float(frame.get("height", 0))
+        max_x, max_y = x + width, y + height
+        if viewport > 0 and (x < 0 or max_x > viewport):
+            errors.append("GEOM_VIEWPORT_OVERFLOW")
+        if (
+            viewport_height > 0
+            and _node_is_visible(node)
+            and not _node_in_scrollable_context(node)
+            and (y < 0 or max_y > viewport_height)
+        ):
+            errors.append("GEOM_VIEWPORT_OVERFLOW")
         text = str(node.get("text", node.get("label", "")))
-        if node.get("numeric") and ("…" in text or "..." in text): errors.append("GEOM_NUMERIC_TRUNCATION")
-        if node.get("interactive") and (width < (44 if platform == "mobile" else 28) or height < (44 if platform == "mobile" else 28)): errors.append("GEOM_HIT_TARGET_TOO_SMALL")
-    for parent in {id(node.get("_parent")): node.get("_parent") for node in nodes if node.get("_parent")}.values():
-        siblings = [node for node in nodes if node.get("_parent") is parent]
+        if (
+            node.get("numeric")
+            or node.get("truncationForbidden") is True
+            or _node_has_role(node, _TRUNCATION_FORBIDDEN_ROLES)
+        ) and ("…" in text or "..." in text):
+            errors.append("GEOM_NUMERIC_TRUNCATION")
+        if node.get("interactive") and (width < (44 if platform == "mobile" else 28) or height < (44 if platform == "mobile" else 28)):
+            errors.append("GEOM_HIT_TARGET_TOO_SMALL")
+    for parent in {id(node.get("_parent")): node.get("_parent") for node in nodes if node.get("_parent") is not None}.values():
+        siblings = [
+            node
+            for node in nodes
+            if node.get("_parent") is parent and _node_is_visible(node)
+        ]
         for index, first in enumerate(siblings):
-            a = first["frame"]; ax, ay = float(a.get("minX", a.get("x", 0))), float(a.get("minY", a.get("y", 0))); ar, ab = ax + float(a.get("width", 0)), ay + float(a.get("height", 0))
+            if _node_has_role(first, _BACKGROUND_LAYER_ROLES):
+                continue
+            a = first["frame"]
+            ax = _safe_float(a.get("minX", a.get("x", 0)))
+            ay = _safe_float(a.get("minY", a.get("y", 0)))
+            ar, ab = ax + _safe_float(a.get("width", 0)), ay + _safe_float(a.get("height", 0))
             for second in siblings[index + 1:]:
-                b = second["frame"]; bx, by = float(b.get("minX", b.get("x", 0))), float(b.get("minY", b.get("y", 0))); br, bb = bx + float(b.get("width", 0)), by + float(b.get("height", 0))
-                if min(ar, br) > max(ax, bx) and min(ab, bb) > max(ay, by): errors.append("GEOM_SIBLING_OVERLAP")
+                if _node_has_role(second, _BACKGROUND_LAYER_ROLES):
+                    continue
+                b = second["frame"]
+                bx = _safe_float(b.get("minX", b.get("x", 0)))
+                by = _safe_float(b.get("minY", b.get("y", 0)))
+                br, bb = bx + _safe_float(b.get("width", 0)), by + _safe_float(b.get("height", 0))
+                if min(ar, br) > max(ax, bx) and min(ab, bb) > max(ay, by):
+                    errors.append("GEOM_SIBLING_OVERLAP")
     def role(node: dict[str, Any], wanted: str) -> bool:
         return node.get("role") == wanted or node.get("kind") == wanted
 

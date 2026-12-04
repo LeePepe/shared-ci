@@ -955,6 +955,344 @@ No raw colors.
                 self.assertEqual([], advisory)
                 self.assertIn("UI_TEXT_TRUNCATION_BOX", {item.rule for item in violations})
 
+    def test_l10n_allows_registered_complete_swiftui_localized_string_keys(self) -> None:
+        self._write(
+            "Localizable.xcstrings",
+            json.dumps(
+                {
+                    "strings": {
+                        "dashboard.header.title": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Dashboard"}},
+                                "zh-Hans": {"stringUnit": {"value": "看板"}},
+                            }
+                        },
+                        "dashboard.header.subtitle": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Overview"}},
+                                "zh-Hans": {"stringUnit": {"value": "概览"}},
+                            }
+                        },
+                    }
+                }
+            ),
+        )
+        self._write(
+            "UI/HeaderView.swift",
+            'Text("dashboard.header.title")\n'
+            'Label("dashboard.header.subtitle", systemImage: "chart.bar")\n',
+        )
+        self.assertEqual(
+            [],
+            design_contract.audit_l10n(self.root, [], ["en", "zh-Hans"]),
+        )
+        self.assertEqual(
+            [],
+            design_contract.audit_l10n(self.root, [], []),
+        )
+
+    def test_l10n_flags_missing_empty_or_raw_swiftui_localized_keys(self) -> None:
+        self._write(
+            "Localizable.xcstrings",
+            json.dumps(
+                {
+                    "strings": {
+                        "card.empty.dict": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Empty Dict"}},
+                                "zh-Hans": {},
+                            }
+                        },
+                        "card.blank.value": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Blank"}},
+                                "zh-Hans": {"stringUnit": {"value": "   "}},
+                            }
+                        },
+                        "card.missing.locale": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Only English"}},
+                            }
+                        },
+                        "card.raw.echo": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "Echo"}},
+                                "zh-Hans": {"stringUnit": {"value": "card.raw.echo"}},
+                            }
+                        },
+                    }
+                }
+            ),
+        )
+        self._write(
+            "UI/CardsView.swift",
+            'Text("card.unregistered.key")\n'
+            'Text("card.empty.dict")\n'
+            'Label("card.blank.value", systemImage: "exclamationmark")\n'
+            'Text("card.missing.locale")\n'
+            'Text("card.raw.echo")\n',
+        )
+        findings = design_contract.audit_l10n(self.root, [], ["en", "zh-Hans"])
+        source_leaks = [
+            item.snippet
+            for item in findings
+            if item.rule == "L10N-RAW-KEY-LEAK" and item.path.endswith("UI/CardsView.swift")
+        ]
+        self.assertEqual(
+            [
+                "card.unregistered.key",
+                "card.empty.dict",
+                "card.blank.value",
+                "card.missing.locale",
+                "card.raw.echo",
+            ],
+            source_leaks,
+        )
+        catalog_leaks = {
+            item.snippet
+            for item in findings
+            if item.rule == "L10N-RAW-KEY-LEAK" and item.path.endswith("Localizable.xcstrings")
+        }
+        self.assertEqual(
+            {
+                "card.empty.dict: zh-Hans",
+                "card.blank.value: zh-Hans",
+                "card.raw.echo: zh-Hans",
+            },
+            catalog_leaks,
+        )
+        missing = [item.snippet for item in findings if item.rule == "L10N-MISSING-LOCALE"]
+        self.assertEqual(["card.missing.locale: missing zh-Hans"], missing)
+
+    def test_l10n_validates_positional_and_precision_format_specifiers(self) -> None:
+        self._write(
+            "Localizable.xcstrings",
+            json.dumps(
+                {
+                    "strings": {
+                        "stats.summary.reordered": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "%1$@: %2$lld items (%3$.2f%%)"}},
+                                "zh-Hans": {"stringUnit": {"value": "共 %2$lld 项 %1$@（%3$.1f%%）"}},
+                            }
+                        },
+                        "stats.summary.unsigned": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "%.2f / %u"}},
+                                "zh-Hans": {"stringUnit": {"value": "%1$.2f / %2$u"}},
+                            }
+                        },
+                        "stats.summary.type_mismatch": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "%1$@ %2$lld"}},
+                                "zh-Hans": {"stringUnit": {"value": "%1$lld %2$lld"}},
+                            }
+                        },
+                        "stats.summary.count_mismatch": {
+                            "localizations": {
+                                "en": {"stringUnit": {"value": "%1$.2f"}},
+                                "zh-Hans": {"stringUnit": {"value": "%1$.2f %2$@"}},
+                            }
+                        },
+                    }
+                }
+            ),
+        )
+        findings = design_contract.audit_l10n(self.root, [], ["en", "zh-Hans"])
+        mismatches = {
+            item.snippet
+            for item in findings
+            if item.rule == "L10N-FORMAT-MISMATCH"
+        }
+        self.assertEqual(
+            {
+                "stats.summary.type_mismatch: zh-Hans",
+                "stats.summary.count_mismatch: zh-Hans",
+            },
+            mismatches,
+        )
+
+    def test_geometry_fails_closed_on_empty_tree_or_invalid_viewport(self) -> None:
+        cases = {
+            "empty_dict.json": {},
+            "non_dict.json": [],
+            "zero_viewport.json": {
+                "viewportWidth": 0,
+                "nodes": [{"frame": {"x": 0, "y": 0, "width": 50, "height": 20}}],
+            },
+            "negative_viewport.json": {
+                "viewport": {"width": -320, "height": 640},
+                "children": [{"frame": {"x": 0, "y": 0, "width": 50, "height": 20}}],
+            },
+            "empty_nodes.json": {"viewportWidth": 390, "viewportHeight": 844, "nodes": []},
+            "empty_children.json": {"viewport": {"width": 390, "height": 844}, "children": []},
+        }
+        for filename, payload in cases.items():
+            with self.subTest(filename=filename):
+                target = self._write(filename, json.dumps(payload))
+                self.assertEqual(
+                    ["GEOM_EMPTY_TREE"],
+                    design_contract.audit_geometry(target, "mobile"),
+                )
+
+        top_nodes_ok = self._write(
+            "top_nodes_ok.json",
+            json.dumps(
+                {
+                    "viewport": {"width": 390, "height": 844},
+                    "nodes": [{"role": "card", "frame": {"x": 16, "y": 24, "width": 358, "height": 120}}],
+                }
+            ),
+        )
+        self.assertEqual([], design_contract.audit_geometry(top_nodes_ok, "mobile"))
+
+    def test_geometry_checks_vertical_viewport_overflow_and_exempts_scrollable_containers(self) -> None:
+        overflow_bottom = self._write(
+            "overflow_bottom.json",
+            json.dumps(
+                {
+                    "viewportWidth": 390,
+                    "viewportHeight": 800,
+                    "nodes": [{"role": "card", "frame": {"x": 16, "y": 720, "width": 358, "height": 120}}],
+                }
+            ),
+        )
+        self.assertEqual(
+            ["GEOM_VIEWPORT_OVERFLOW"],
+            design_contract.audit_geometry(overflow_bottom, "mobile"),
+        )
+
+        overflow_top = self._write(
+            "overflow_top.json",
+            json.dumps(
+                {
+                    "viewport": {"width": 390, "height": 800},
+                    "children": [{"role": "card", "frame": {"x": 16, "y": -8, "width": 358, "height": 40}}],
+                }
+            ),
+        )
+        self.assertEqual(
+            ["GEOM_VIEWPORT_OVERFLOW"],
+            design_contract.audit_geometry(overflow_top, "mobile"),
+        )
+
+        exempt_scroll_and_hidden = self._write(
+            "exempt_scroll.json",
+            json.dumps(
+                {
+                    "viewportWidth": 390,
+                    "viewportHeight": 800,
+                    "nodes": [
+                        {
+                            "role": "scrollView",
+                            "frame": {"x": 0, "y": 0, "width": 390, "height": 800},
+                            "children": [
+                                {"role": "card", "frame": {"x": 16, "y": 920, "width": 358, "height": 140}}
+                            ],
+                        },
+                        {
+                            "scrollable": True,
+                            "children": [
+                                {"role": "row", "frame": {"x": 16, "y": 1100, "width": 358, "height": 60}}
+                            ],
+                        },
+                        {
+                            "kind": "list",
+                            "nodes": [
+                                {"role": "row", "frame": {"x": 16, "y": 1200, "width": 358, "height": 48}}
+                            ],
+                        },
+                        {
+                            "role": "card",
+                            "hidden": True,
+                            "frame": {"x": 16, "y": 950, "width": 358, "height": 80},
+                        },
+                        {
+                            "role": "card",
+                            "visible": False,
+                            "frame": {"x": 16, "y": -20, "width": 358, "height": 40},
+                        },
+                    ],
+                }
+            ),
+        )
+        self.assertEqual([], design_contract.audit_geometry(exempt_scroll_and_hidden, "mobile"))
+
+    def test_geometry_exempts_background_layers_from_sibling_overlap(self) -> None:
+        layered_card = self._write(
+            "layered_card.json",
+            json.dumps(
+                {
+                    "viewportWidth": 390,
+                    "viewportHeight": 300,
+                    "nodes": [
+                        {"role": "cardBackground", "frame": {"x": 16, "y": 16, "width": 358, "height": 120}},
+                        {"kind": "glass", "frame": {"x": 16, "y": 16, "width": 358, "height": 120}},
+                        {"role": "decorative", "frame": {"x": 280, "y": 20, "width": 80, "height": 80}},
+                        {"role": "background", "frame": {"x": 0, "y": 0, "width": 390, "height": 300}},
+                        {"kind": "chrome", "frame": {"x": 0, "y": 0, "width": 390, "height": 44}},
+                        {"role": "title", "text": "Portfolio", "frame": {"x": 32, "y": 32, "width": 200, "height": 28}},
+                        {"role": "metric", "text": "$12,480", "frame": {"x": 32, "y": 68, "width": 200, "height": 36}},
+                    ],
+                }
+            ),
+        )
+        self.assertEqual([], design_contract.audit_geometry(layered_card, "mobile"))
+
+        real_collision = self._write(
+            "real_collision.json",
+            json.dumps(
+                {
+                    "viewportWidth": 390,
+                    "viewportHeight": 300,
+                    "nodes": [
+                        {"role": "cardBackground", "frame": {"x": 16, "y": 16, "width": 358, "height": 120}},
+                        {"role": "title", "text": "Portfolio", "frame": {"x": 32, "y": 32, "width": 200, "height": 28}},
+                        {"role": "metric", "text": "$12,480", "frame": {"x": 120, "y": 40, "width": 160, "height": 28}},
+                    ],
+                }
+            ),
+        )
+        self.assertEqual(
+            ["GEOM_SIBLING_OVERLAP"],
+            design_contract.audit_geometry(real_collision, "mobile"),
+        )
+
+    def test_geometry_detects_truncation_for_forbidden_flags_and_roles(self) -> None:
+        cases = [
+            {"truncationForbidden": True, "text": "Summary…", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}},
+            {"role": "metric", "text": "98.4...", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}},
+            {"role": "title", "label": "Monthly Report…", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}},
+            {"kind": "pill", "text": "Active...", "frame": {"x": 0, "y": 0, "width": 80, "height": 20}},
+        ]
+        for index, node in enumerate(cases):
+            with self.subTest(index=index, node=node):
+                path = self._write(
+                    f"trunc_{index}.json",
+                    json.dumps({"viewportWidth": 200, "nodes": [node]}),
+                )
+                self.assertEqual(
+                    ["GEOM_NUMERIC_TRUNCATION"],
+                    design_contract.audit_geometry(path, "desktop"),
+                )
+
+        allowed_body_ellipsis = self._write(
+            "body_ellipsis.json",
+            json.dumps(
+                {
+                    "viewportWidth": 200,
+                    "nodes": [
+                        {
+                            "role": "body",
+                            "text": "Optional note preview…",
+                            "frame": {"x": 0, "y": 0, "width": 180, "height": 40},
+                        }
+                    ],
+                }
+            ),
+        )
+        self.assertEqual([], design_contract.audit_geometry(allowed_body_ellipsis, "desktop"))
+
 
 if __name__ == "__main__":
     unittest.main()
