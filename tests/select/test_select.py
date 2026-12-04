@@ -429,6 +429,64 @@ class TemplateVerifySelectedTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["gate-App"], self.gates(result))
 
+    def test_empty_selected_layers_runs_no_gates(self):
+        result = self.verify("--selected", CI_SELECTION_FULL="false", CI_SELECTED_LAYERS="")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("[verify] ok: no layer gates", result.stdout)
+        self.assertNotIn("[context/run]", result.stdout)
+        self.assertEqual([], self.gates(result))
+
+    def test_selected_layers_share_one_parallel_run_in_local_and_ci_modes(self):
+        self.repo.write("scripts/parallel_probe.py", """import json
+import os
+from pathlib import Path
+import sys
+import time
+
+layer, peer, mode = sys.argv[1:]
+markers = Path("markers") / mode
+markers.mkdir(parents=True, exist_ok=True)
+(markers / layer).touch()
+deadline = time.monotonic() + 5
+while not (markers / peer).exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("selected layers did not run in parallel")
+    time.sleep(0.01)
+print(json.dumps({"layer": layer, "mode": mode, "runner": os.getppid()}))
+""")
+        path = "docs/architecture/tech-context.md"
+        self.repo.write(path, (self.repo.root / path).read_text().replace(
+            "`src/app/tech-context.md` | Core |", "`src/app/tech-context.md` | (none) |"))
+        for layer, peer in (("App", "Core"), ("Core", "App")):
+            path = f"src/{layer.lower()}/tech-context.md"
+            text = (self.repo.root / path).read_text().replace("depends_on: [Core]", "depends_on: []")
+            gates = {mode: {"mode": mode, "command": ["python3", "-I", "-B",
+                      "scripts/parallel_probe.py", layer, peer, mode]} for mode in ("local", "ci")}
+            self.repo.write(path, re.sub(r"gate:.*?(?=red_lines:)",
+                                        "gate: " + json.dumps(gates) + "\n", text, flags=re.DOTALL))
+        self.repo.add()
+        for mode, value in (("local", ""), ("ci", "ci")):
+            with self.subTest(mode=mode):
+                result = self.verify("--selected", CI_SELECTION_FULL="false", CI_SELECTED_LAYERS="App Core",
+                                     VERIFY_MODE=value, SHARED_CI_JOBS="2")
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                probes = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                self.assertEqual(["App", "Core"], [probe["layer"] for probe in probes])
+                self.assertEqual([mode, mode], [probe["mode"] for probe in probes])
+                self.assertEqual(1, len({probe["runner"] for probe in probes}))
+                self.assertIn("[verify] ok: App Core", result.stdout)
+
+    def test_template_has_no_serial_runner_audit_findings(self):
+        text = (REPO / "templates/scripts/verify").read_text()
+        # Do not mistake the separate layer-name validation loop for gate execution.
+        serial_loop = r"(?s)\bfor\s+\w+\s+in\b(?:(?!\bdone\b).)*?\bcontext\s+run\b"
+        self.assertIsNone(re.search(serial_loop, text))
+        batch_call = 'context run $layers --mode "$mode"'
+        self.assertEqual(1, text.count(batch_call))
+        self.assertRegex(text, r'(?m)^if \[ -n "\$layers" \]; then\n'
+                              r'(?:[ \t]+[^\n]*\n)*'
+                              r'[ \t]+' + re.escape(batch_call) + r'\nfi$')
+
     def test_outer_selection_does_not_define_fixture_selection(self):
         self.repo.env.update(CI_SELECTION_FULL="false", CI_SELECTED_LAYERS="Context Lint Review Select")
         for env, gates in (({}, ["gate-App", "gate-Core"]),

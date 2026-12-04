@@ -125,8 +125,8 @@ else
     layers="$(printf '%s\n' "$changed" | context layers --stdin)"
 fi
 
-for layer in $layers; do
+if [ -n "$layers" ]; then
     mode="local"; [ "${VERIFY_MODE:-}" = "ci" ] && mode="ci"
-    context run "$layer" --mode "$mode"
-done
+    context run $layers --mode "$mode"
+fi
 echo "[verify] ok: ${layers:-no layer gates}"

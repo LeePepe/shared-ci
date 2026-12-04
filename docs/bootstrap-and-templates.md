@@ -1,12 +1,12 @@
 # Caller bootstrap and directory template kit
 
 This is a proposed generation/migration kit, not provider self-adoption, a release
-or a consumer rollout. The supported metadata baseline is published commit
-`ed6c35fa59be4dd9aaf7ccf5f83fa1eb246f34fc`. Its
-[contract](https://github.com/LeePepe/shared-ci/blob/ed6c35fa59be4dd9aaf7ccf5f83fa1eb246f34fc/ai/repo-contract.md#opt-in-metadata-and-directory-audit)
+or a consumer rollout. The supported metadata and parallel-runner baseline is
+published, self-adopted commit `838e10a059979e6732446cb26edc95d173cc7e3a`. Its
+[contract](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/repo-contract.md#opt-in-metadata-and-directory-audit)
 is authoritative for metadata support; read the versioned
-[AI usage bundle](https://github.com/LeePepe/shared-ci/blob/ed6c35fa59be4dd9aaf7ccf5f83fa1eb246f34fc/ai/USAGE.md)
-as well. Older providers do not acquire metadata support retroactively.
+[AI usage bundle](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/USAGE.md)
+as well. Older providers do not acquire metadata or runner support retroactively.
 
 ## Generate together
 
@@ -64,6 +64,12 @@ bootstrap checks a tracked regular metadata envelope, schema integer 1, unique
 JSON keys and a full lowercase SHA. Malformed/untracked/symlink metadata fails
 without falling back to AGENTS. The pinned provider's audit then checks the
 complete guide/dependency/workflow contract before caller gates run.
+
+The template passes all selected layers to one `context run` invocation, which
+executes dependency-ordered parallel waves. The selected provider must include
+multi-layer runner support from [LeePepe/shared-ci#63](https://github.com/LeePepe/shared-ci/pull/63),
+as the documented baseline does. This applies with or without metadata; older
+single-layer providers require their matching older verify template.
 
 Without metadata, use `AGENTS.legacy.md` in place of AGENTS.md, retaining the
 legacy headings and one full-SHA protocol pointer. The bootstrap supports this

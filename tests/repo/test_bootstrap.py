@@ -10,8 +10,8 @@ import unittest
 
 from fixture import AGENTS, ContractRepo, PIN, REPO, environment, run_bounded
 
-# Published provider supporting the metadata/index contract and versioned AI docs.
-PROVIDER = "ed6c35fa59be4dd9aaf7ccf5f83fa1eb246f34fc"
+# Published, self-adopted provider supporting metadata and multi-layer context run.
+PROVIDER = "838e10a059979e6732446cb26edc95d173cc7e3a"
 
 
 class BootstrapTests(unittest.TestCase):
