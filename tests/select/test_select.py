@@ -477,18 +477,15 @@ print(json.dumps({"layer": layer, "mode": mode, "runner": os.getppid()}))
                 self.assertIn("[verify] ok: App Core", result.stdout)
 
     def test_template_has_no_serial_runner_audit_findings(self):
-        # repo-kit is an optional external tool, not a shared-ci dependency.
-        auditor = pathlib.Path(os.environ.get("REPO_GATE_AUDITOR", str(
-            pathlib.Path.home() / ".agents/skills/repo-kit/scripts/repo_gate_auditor.py")))
-        if not auditor.is_file():
-            self.skipTest("repo-kit auditor unavailable; set REPO_GATE_AUDITOR to enable integration check")
-        result = run_bounded([sys.executable, "-I", "-B", str(auditor), "audit", "--repo",
-                              str(self.repo.root), "--json", "--no-cache"],
-                             cwd=self.repo.root, env=self.repo.env, timeout=60)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        report = json.loads(result.stdout)
-        self.assertEqual(1, report["repos_scanned"])
-        self.assertNotIn("RG-003", report["repos"][0]["triggered_rules"])
+        text = (REPO / "templates/scripts/verify").read_text()
+        # Do not mistake the separate layer-name validation loop for gate execution.
+        serial_loop = r"(?s)\bfor\s+\w+\s+in\b(?:(?!\bdone\b).)*?\bcontext\s+run\b"
+        self.assertIsNone(re.search(serial_loop, text))
+        batch_call = 'context run $layers --mode "$mode"'
+        self.assertEqual(1, text.count(batch_call))
+        self.assertRegex(text, r'(?m)^if \[ -n "\$layers" \]; then\n'
+                              r'(?:[ \t]+[^\n]*\n)*'
+                              r'[ \t]+' + re.escape(batch_call) + r'\nfi$')
 
     def test_outer_selection_does_not_define_fixture_selection(self):
         self.repo.env.update(CI_SELECTION_FULL="false", CI_SELECTED_LAYERS="Context Lint Review Select")
