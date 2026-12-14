@@ -176,7 +176,7 @@ The provider handles these cases:
    `previous-head...current-head` as the repair delta, and the complete PR diff
    as context only. Recheck previous findings and repair regressions without
    rescanning unchanged code. Changed review inputs are supplied too.
-3. The same head with identical title, body, base SHA/ref and merge-base, complete
+3. The same head with equivalent title/body, identical base SHA/ref and merge-base, complete
    rules and admitted Owner decision set: reuse the effective pass or blocking conclusion,
    without invoking the model. Publication of the review record remains required.
 4. The same head and unchanged base SHA and merge-base with changed inputs:
@@ -187,10 +187,20 @@ The provider handles these cases:
 
 A changed base SHA or merge-base always forces a full review fallback, whether
 the head is unchanged or new, because it can expose code absent from the previous
-PR diff.
+PR diff. This reason takes precedence over a simultaneous rules change. Changed
+rules or an added, removed or modified Target scope declaration also require a
+full fallback, not input-only or delta reconsideration. Derived outside-path
+coverage is checked afresh; it is not itself a declaration change.
 
-Input snapshots compare complete title/body values, including text beyond the
-model display cap. State is bound to the repository, PR and a digest of Review
+Input snapshots compare complete effective title/body values, including text
+beyond the model display cap. Title whitespace is flattened; body normalization
+ignores newline style, trailing horizontal whitespace, outer blank lines,
+repeated blank lines and up to three initial Markdown padding spaces, while
+preserving code indentation. A null body is equivalent to an empty body.
+Substantive body changes and admitted Owner changes remain reconsideration
+inputs, including alongside a new head. Large input fields are stored once,
+with hashes binding their effective snapshot.
+State is bound to the repository, PR and a digest of Review
 source/template/schema files and all Context Python modules, including dynamically
 loaded helpers. Changes to these provider dependencies invalidate stored verdicts.
 Legacy/malformed/unavailable state, failed comment reads or an unavailable
@@ -199,6 +209,17 @@ output. Storage beyond the comment/state capacity is never truncated into a
 reusable record: the output notes that the next run will fall back. Invalid
 current rules, Owner input, scope or complete-diff budgets still fail closed
 before any reuse; a failed model/invalid verdict never creates reusable state.
+
+Sticky state and sanitized logs record `fallback_reason_code`,
+`consecutive_fallbacks` and `infra_escalation_recommended`. Only `API_ERROR`,
+`AUTHOR_UNTRUSTED`, `EDITOR_UNTRUSTED`, `EDITOR_MISSING` and `STATE_INVALID` count
+toward infrastructure escalation, recommended from the third consecutive
+abnormal fallback. Normal base/rules/scope/provider/history changes and successful
+reuse or re-review reset this count. Rejected comments cannot authorize reuse;
+the most recent valid bot state can still supply its historical count across
+pages. If the API is completely unavailable, no historical count can be
+recovered; the sanitized `API_ERROR` log permits caller-side aggregation.
+This diagnostic counter does not replace the coordinator's review-round limit.
 
 On re-review, V2 blockers remain: delta-introduced problems, unresolved previous
 findings, declared acceptance failures, red-line violations, and any security,
