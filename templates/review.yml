@@ -1,9 +1,9 @@
-# AI review callers. Copy to .github/workflows/review.yml. pull_request_target
-# evaluates this file from the default branch, so PR authors cannot edit it.
+# AI review callers. Copy to .github/workflows/review.yml. Uses standard
+# `pull_request` so public repositories do not need `pull_request_target`.
 name: review
 
 on:
-  pull_request_target:
+  pull_request:
     # edited fires only for title/body/base changes; all change review input (base changes the diff).
     # Never conditionally skip review/gate on edits: skipped required jobs count as passing and
     # the newest check run wins, so a base retarget could turn a failing gate green.
