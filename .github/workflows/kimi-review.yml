@@ -41,7 +41,7 @@ permissions:
 jobs:
   kimi-execute:
     name: Kimi advisory execution (not the completion check)
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     continue-on-error: true
@@ -117,7 +117,7 @@ jobs:
 
   kimi-review:
     needs: [kimi-execute]
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && needs.kimi-execute.outputs.completed == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name == github.repository && needs.kimi-execute.outputs.completed == 'true'
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 2
