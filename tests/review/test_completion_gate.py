@@ -82,7 +82,7 @@ class CompletionGateTests(unittest.TestCase):
             (REPO / ".github" / "workflows" / "codex-review.yml").read_text())
         codex = workflow["jobs"]["codex-review"]
         self.assertEqual(
-            "github.event_name == 'pull_request_target' && "
+            "(github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && "
             "github.event.pull_request.head.repo.full_name == github.repository",
             codex["if"])
         self.assertEqual("${{ fromJSON(inputs.runs-on) }}", codex["runs-on"])
@@ -136,7 +136,7 @@ class KimiAvailabilityWorkflowTests(unittest.TestCase):
         jobs = workflow["jobs"]
         self.assertEqual({"kimi-execute", "kimi-review"}, set(jobs))
         probe, review = jobs["kimi-execute"], jobs["kimi-review"]
-        guard = ("github.event_name == 'pull_request_target' && "
+        guard = ("(github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && "
                  "github.event.pull_request.head.repo.full_name == github.repository")
         self.assertEqual(guard + " && !github.event.pull_request.draft", probe["if"])
         self.assertEqual(["kimi-execute"], review["needs"])
@@ -269,8 +269,14 @@ class KimiExecutionCompletionTests(unittest.TestCase):
                 return term[1:-1]
             return values[term]  # Unknown/new expression syntax fails the test.
 
-        enabled = all(value(left) == value(right) for left, right in (
-            clause.split(" == ") for clause in self.jobs["kimi-review"]["if"].split(" && ")))
+        def eval_clause(clause):
+            clause = clause.strip()
+            if clause.startswith("(") and clause.endswith(")"):
+                return any(eval_clause(part) for part in clause[1:-1].split(" || "))
+            left, right = clause.split(" == ")
+            return value(left) == value(right)
+
+        enabled = all(eval_clause(clause) for clause in self.jobs["kimi-review"]["if"].split(" && "))
         return execution_result if enabled else "skipped"
 
     def run_execution(self, *, remove_cli=False, raw=None, **overrides):
@@ -340,9 +346,11 @@ class ReviewEditWorkflowTests(unittest.TestCase):
     def test_review_events_include_all_input_edits(self):
         for path, workflow in self.workflows.items():
             with self.subTest(workflow=path):
+                trigger = workflow["on"].get("pull_request") or workflow["on"].get("pull_request_target")
+                self.assertIsNotNone(trigger)
                 self.assertEqual(
                     ["opened", "synchronize", "reopened", "edited"],
-                    workflow["on"]["pull_request_target"]["types"])
+                    trigger["types"])
 
     def test_review_callers_and_gate_never_skip_based_on_event(self):
         for path, workflow in self.workflows.items():
