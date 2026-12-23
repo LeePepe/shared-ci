@@ -28,7 +28,7 @@ on:
         type: string
         default: ubuntu-latest
       meta-runs-on:
-        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Meta jobs enforce the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions; `merge_group` events use `ubuntu-latest`, and fork PRs skip `aggregate` (leaving `quality / aggregate` unsatisfied) while failing closed in `aggregate-fork` on `ubuntu-latest`."
+        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate-gate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Every job using `meta-runs-on` enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions, and routes `merge_group` events to `ubuntu-latest`. The unconditional `aggregate` completion gate runs on `ubuntu-latest` with empty permissions and no checkout so `quality / aggregate` fails closed on fork PRs and skipped/failed lanes."
         type: string
         default: ubuntu-latest
       setup-command:
@@ -475,8 +475,7 @@ jobs:
           python3 -I -B .shared-ci/scripts/quality/test_integrity.py --base "$BASE_SHA" --head "$HEAD_SHA" \
             --live-body
 
-  aggregate:
-    name: aggregate
+  aggregate-gate:
     needs: [select, verify, lint, build, test, contract, workflow-lint, test-integrity]
     if: always() && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
@@ -518,13 +517,32 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 .shared-ci/scripts/quality/gate_actions.py
 
-  aggregate-fork:
-    if: always() && github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository
+  aggregate:
+    name: aggregate
+    needs: [aggregate-gate]
+    if: always()
     runs-on: ubuntu-latest
     permissions: {}
-    timeout-minutes: 5
+    timeout-minutes: 2
+    outputs:
+      tested-sha: ${{ steps.report.outputs.tested-sha }}
     steps:
-      - name: Fail closed on fork pull requests
+      - name: Require completed aggregate gate
+        id: report
+        shell: sh
+        env:
+          GATE_RESULT: ${{ needs.aggregate-gate.result }}
+          TESTED_SHA: ${{ needs.aggregate-gate.outputs.tested-sha }}
         run: |
-          echo "::error::Fork pull requests are not executed on guarded quality lanes; a maintainer must re-open the change from a branch in this repository."
-          exit 1
+          case "${GATE_RESULT:-}" in
+            success)
+              case "${TESTED_SHA:-}" in *[!0-9a-f]*|"") echo "::error::aggregate-gate tested-sha unavailable"; exit 1 ;; esac
+              [ "${#TESTED_SHA}" -eq 40 ] || { echo "::error::aggregate-gate tested-sha is not 40 chars"; exit 1; }
+              echo "tested-sha=$TESTED_SHA" >> "$GITHUB_OUTPUT"
+              echo "Aggregate quality gate completed successfully for $TESTED_SHA."
+              ;;
+            *)
+              echo "::error::Aggregate quality gate must complete with success (aggregate-gate result: ${GATE_RESULT:-unknown}); fork pull requests and failed, skipped or cancelled lanes cannot pass."
+              exit 1
+              ;;
+          esac

@@ -14,15 +14,15 @@ job of [`quality.yml`](../.github/workflows/quality.yml) and in the reusable
 
 Both workflows accept the optional `meta-runs-on` runner label (`ubuntu-latest`
 by default) for `select`. In `quality.yml` it also routes `contract`,
-`workflow-lint`, `test-integrity`, `aggregate`, and short-circuited command
+`workflow-lint`, `test-integrity`, `aggregate-gate`, and short-circuited command
 lanes. Use a GitHub-hosted runner or a credential-isolated repository
 self-hosted runner with no accessible secrets, ambient host credentials, or
 write permissions. These jobs run with read-only workflow permissions and
 enforce the job-level fork guard. On fork PRs, `select.yml` falls back to its
 GitHub-hosted `select-fork` job so workflow outputs remain populated, while
-`quality.yml` leaves `aggregate` skipped (never satisfied) and fails closed in
-`aggregate-fork` on `ubuntu-latest`. All `merge_group` jobs stay on
-`ubuntu-latest`.
+`quality.yml`'s unconditional hosted `aggregate` completion gate fails closed
+under `quality / aggregate` whenever `aggregate-gate` is skipped or fails. All
+`merge_group` jobs stay on `ubuntu-latest`.
 
 1. Changed files: `git diff --name-only --no-renames merge-base(base, head)..head`
    for `pull_request` / `pull_request_target`. Renames count old and new path.

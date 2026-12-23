@@ -217,7 +217,7 @@ class ForkGuardTests(unittest.TestCase):
             "contract": f"inputs.contract-audit && ({expected_guard})",
             "workflow-lint": f"inputs.workflow-lint && ({expected_guard})",
             "test-integrity": f"inputs.test-integrity && ({expected_guard})",
-            "aggregate": f"always() && ({expected_guard})",
+            "aggregate-gate": f"always() && ({expected_guard})",
         }
         for job_id, expected_if in expected_meta_ifs.items():
             with self.subTest(meta_job=job_id):
@@ -230,41 +230,68 @@ class ForkGuardTests(unittest.TestCase):
         expected_needs = [
             "select", "verify", "lint", "build", "test", "contract", "workflow-lint", "test-integrity",
         ]
+        aggregate_gate = data["jobs"]["aggregate-gate"]
         aggregate = data["jobs"]["aggregate"]
-        aggregate_fork = data["jobs"]["aggregate-fork"]
+        self.assertNotIn("name", aggregate_gate)
+        self.assertEqual(expected_needs, aggregate_gate.get("needs"))
+        self.assertEqual({"tested-sha": "${{ steps.gate.outputs.tested-sha }}"}, aggregate_gate.get("outputs"))
         self.assertEqual("aggregate", aggregate.get("name"))
-        self.assertNotIn("name", aggregate_fork)
-        self.assertEqual(expected_needs, aggregate.get("needs"))
-        self.assertNotIn("needs", aggregate_fork)
-        self.assertEqual({}, aggregate_fork.get("permissions"))
-        self.assertEqual("ubuntu-latest", aggregate_fork.get("runs-on"))
+        self.assertEqual(["aggregate-gate"], aggregate.get("needs"))
+        self.assertEqual("always()", aggregate.get("if"))
+        self.assertEqual("ubuntu-latest", aggregate.get("runs-on"))
+        self.assertEqual({}, aggregate.get("permissions"))
+        self.assertEqual({"tested-sha": "${{ steps.report.outputs.tested-sha }}"}, aggregate.get("outputs"))
         self.assertEqual(
-            "always() && github.event.pull_request != null && "
-            "github.event.pull_request.head.repo.full_name != github.repository",
-            aggregate_fork.get("if"),
+            "${{ jobs.aggregate.outputs.tested-sha }}",
+            on["workflow_call"]["outputs"]["tested-sha"]["value"],
         )
-        fork_steps = aggregate_fork.get("steps") or []
-        self.assertTrue(fork_steps)
-        self.assertFalse(any(step.get("continue-on-error") for step in fork_steps))
-        run_steps = [step for step in fork_steps if isinstance(step.get("run"), str)]
-        self.assertTrue(run_steps)
+        steps = aggregate.get("steps") or []
+        self.assertEqual(1, len(steps))
+        step = steps[0]
+        self.assertFalse(step.get("continue-on-error"))
+        self.assertEqual("sh", step.get("shell"))
+        self.assertEqual(
+            {
+                "GATE_RESULT": "${{ needs.aggregate-gate.result }}",
+                "TESTED_SHA": "${{ needs.aggregate-gate.outputs.tested-sha }}",
+            },
+            step.get("env"),
+        )
+        self.assertNotIn("${{", step.get("run", ""))
         with tempfile.TemporaryDirectory() as temp:
-            summary = pathlib.Path(temp) / "summary.md"
             output = pathlib.Path(temp) / "output.txt"
-            failed = False
-            for step in run_steps:
-                env = {str(k): "" for k in (step.get("env") or {})}
-                env.update({
-                    "PATH": "/usr/bin:/bin:/usr/local/bin",
-                    "GITHUB_STEP_SUMMARY": str(summary),
-                    "GITHUB_OUTPUT": str(output),
-                })
-                res = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]],
-                                     cwd=temp, env=env, capture_output=True, text=True, timeout=20)
-                if res.returncode != 0:
-                    failed = True
-                    break
-            self.assertTrue(failed, "aggregate-fork must exit non-zero (fail-closed)")
+            ok_env = {
+                "PATH": "/usr/bin:/bin",
+                "GITHUB_OUTPUT": str(output),
+                "GATE_RESULT": "success",
+                "TESTED_SHA": SHA,
+            }
+            ok = subprocess.run(["sh", "-eu", "-c", step["run"]],
+                                cwd=temp, env=ok_env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(0, ok.returncode, ok.stdout + ok.stderr)
+            self.assertEqual(f"tested-sha={SHA}\n", output.read_text(encoding="utf-8"))
+            for bad_result, bad_sha in (
+                ("skipped", ""),
+                ("skipped", SHA),
+                ("failure", SHA),
+                ("cancelled", SHA),
+                ("", SHA),
+                ("success", ""),
+                ("success", "not-a-sha"),
+                ("success", SHA[:12]),
+            ):
+                with self.subTest(gate_result=bad_result, tested_sha=bad_sha):
+                    output.write_text("", encoding="utf-8")
+                    bad_env = {
+                        "PATH": "/usr/bin:/bin",
+                        "GITHUB_OUTPUT": str(output),
+                        "GATE_RESULT": bad_result,
+                        "TESTED_SHA": bad_sha,
+                    }
+                    bad = subprocess.run(["sh", "-eu", "-c", step["run"]],
+                                         cwd=temp, env=bad_env, capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(0, bad.returncode, bad.stdout + bad.stderr)
+                    self.assertEqual("", output.read_text(encoding="utf-8"))
 
     def test_select_workflow_guarded_self_hosted_contract(self):
         rel = ".github/workflows/select.yml"
@@ -315,7 +342,7 @@ class ForkGuardTests(unittest.TestCase):
 
     def test_meta_job_fork_guard_mutations_rejected(self):
         targets = (
-            (".github/workflows/quality.yml", ("select", "contract", "workflow-lint", "test-integrity", "aggregate")),
+            (".github/workflows/quality.yml", ("select", "contract", "workflow-lint", "test-integrity", "aggregate-gate")),
             (".github/workflows/select.yml", ("select",)),
         )
         for rel, job_ids in targets:
