@@ -20,6 +20,9 @@ jobs:
   quality:
     uses: LeePepe/shared-ci/.github/workflows/quality.yml@<40-char-sha>
     with:
+      # GitHub-hosted runner label or a repository self-hosted runner label
+      # (such as `self-hosted`); quality.yml guards command lanes to
+      # same-repository PRs and non-PR events.
       runs-on: macos-15
       setup-command: ""
       # changed-only (v0.2.0+): run only the layers the PR diff touches, plus

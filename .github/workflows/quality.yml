@@ -24,7 +24,7 @@ on:
   workflow_call:
     inputs:
       runs-on:
-        description: GitHub-hosted runner label for command lanes (build/test run on hosted runners only).
+        description: "Runner label for command lanes. Supports GitHub-hosted runner labels or a repository self-hosted runner label (for example self-hosted, protected by each command lane's built-in job-level same-repository fork guard `github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository` without elevated secrets or write permissions). Per-lane `*-runs-on` overrides `runs-on` when non-empty."
         type: string
         default: ubuntu-latest
       setup-command:
@@ -36,24 +36,28 @@ on:
         type: string
         default: scripts/verify --all
       verify-runs-on:
+        description: "Optional runner label override for the verify lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels (for example self-hosted), guarded by the job-level same-repository fork guard without elevated secrets or write permissions."
         type: string
         default: ""
       lint-command:
         type: string
         default: ""
       lint-runs-on:
+        description: "Optional runner label override for the lint lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels (for example self-hosted), guarded by the job-level same-repository fork guard without elevated secrets or write permissions."
         type: string
         default: ""
       build-command:
         type: string
         default: ""
       build-runs-on:
+        description: "Optional runner label override for the build lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels (for example self-hosted), guarded by the job-level same-repository fork guard without elevated secrets or write permissions."
         type: string
         default: ""
       test-command:
         type: string
         default: ""
       test-runs-on:
+        description: "Optional runner label override for the test lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels (for example self-hosted), guarded by the job-level same-repository fork guard without elevated secrets or write permissions."
         type: string
         default: ""
       contract-audit:

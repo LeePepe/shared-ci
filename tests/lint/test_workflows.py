@@ -123,6 +123,31 @@ class ForkGuardTests(unittest.TestCase):
     def test_push_trusted_alternative_accepted(self):
         self.assertEqual([], kinds(self_hosted(f"github.event.pull_request == null || {GUARD}", on="push")))
 
+    def test_quality_workflow_guarded_self_hosted_contract(self):
+        rel = ".github/workflows/quality.yml"
+        text = (REPO / rel).read_text(encoding="utf-8")
+        self.assertEqual([], lint.lint_text(rel, text))
+
+        data = lint._fm.parse(text)
+        expected_guard = f"github.event.pull_request == null || {GUARD}"
+        for lane in ("verify", "lint", "build", "test"):
+            with self.subTest(lane=lane):
+                job = data["jobs"][lane]
+                condition = job.get("if")
+                self.assertIn(expected_guard, lint.conjuncts(condition))
+                self.assertTrue(lint.has_fork_guard(condition))
+
+        on = data.get("on", data.get(True))
+        inputs = on["workflow_call"]["inputs"]
+        for name in ("runs-on", "verify-runs-on", "lint-runs-on", "build-runs-on", "test-runs-on"):
+            with self.subTest(input_name=name):
+                description = inputs[name].get("description", "")
+                self.assertIsInstance(description, str)
+                lower = description.lower()
+                self.assertIn("self-hosted", lower)
+                self.assertNotIn("hosted runners only", lower)
+                self.assertNotIn("hosted-runners-only", lower)
+
 
 class PullRequestTargetTests(unittest.TestCase):
     def test_head_checkout_rejected(self):
