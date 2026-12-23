@@ -152,13 +152,16 @@ class ForkGuardTests(unittest.TestCase):
         for line in lines:
             stripped = line.lstrip(" ")
             indent = len(line) - len(stripped)
+            if not stripped.strip() or stripped.startswith("#"):
+                out.append(line)
+                continue
             if indent == 0 and stripped.startswith("jobs:"):
                 in_jobs = True
                 in_job = False
-            elif in_jobs and indent == 0 and stripped and not stripped.startswith("#"):
+            elif in_jobs and indent == 0:
                 in_jobs = False
                 in_job = False
-            elif in_jobs and indent == 2 and not stripped.startswith("#"):
+            elif in_jobs and indent == 2:
                 in_job = stripped.startswith(f"{job_id}:")
             if in_job and indent == 4 and stripped.startswith("if:"):
                 mutated = True
