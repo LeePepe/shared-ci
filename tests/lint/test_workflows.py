@@ -84,6 +84,18 @@ class ForkGuardTests(unittest.TestCase):
 
     def test_guard_with_extra_conjunct_accepted(self):
         self.assertEqual([], kinds(self_hosted(f"github.event_name == 'pull_request_target' && {GUARD}")))
+        self.assertEqual(
+            [],
+            kinds(self_hosted(f"\"github.event[vars.PR_CONTEXT || 'pull_request'] != null && ({GUARD})\"")),
+        )
+        self.assertEqual(
+            [],
+            kinds(self_hosted(f"""'((github.event_name != '')'') && ({GUARD}))'""")),
+        )
+        self.assertEqual(
+            [],
+            kinds(self_hosted(f"""'((github.event_name != ''it'''')'') && ({GUARD}))'""")),
+        )
 
     def test_kimi_probe_dependency_preserves_required_fork_guard(self):
         text = (REPO / ".github/workflows/kimi-review.yml").read_text()
@@ -104,6 +116,14 @@ class ForkGuardTests(unittest.TestCase):
 
     def test_disjunction_does_not_count(self):
         self.assertEqual(["self_hosted_unguarded"], kinds(self_hosted(f"{GUARD} || always()")))
+        self.assertEqual(["self_hosted_unguarded"],
+                         kinds(self_hosted(f'"!cancelled() && {GUARD} || always()"')))
+        self.assertEqual(["self_hosted_unguarded"],
+                         kinds(self_hosted(f'"always() || !cancelled() && ({GUARD})"')))
+        self.assertEqual(["self_hosted_unguarded"],
+                         kinds(self_hosted(f"""'(github.event_name == ''('' ) || ({GUARD})'""")))
+        self.assertEqual(["self_hosted_unguarded"],
+                         kinds(self_hosted(f"""'(github.event_name == ''it''''('' ) || ({GUARD})'""")))
 
     def test_negated_guard_rejected(self):
         self.assertEqual(["self_hosted_unguarded"],
@@ -129,13 +149,22 @@ class ForkGuardTests(unittest.TestCase):
         self.assertEqual([], lint.lint_text(rel, text))
 
         data = lint._fm.parse(text)
+        self.assertEqual({"contents": "read", "pull-requests": "read"}, data.get("permissions"))
         expected_guard = f"github.event.pull_request == null || {GUARD}"
         for lane in ("verify", "lint", "build", "test"):
             with self.subTest(lane=lane):
                 job = data["jobs"][lane]
-                condition = job.get("if")
-                self.assertIn(expected_guard, lint.conjuncts(condition))
-                self.assertTrue(lint.has_fork_guard(condition))
+                self.assertNotIn("permissions", job)
+                expected_if = f"!cancelled() && inputs.{lane}-command != '' && ({expected_guard})"
+                self.assertEqual(expected_if, job.get("if"))
+                self.assertTrue(lint.has_fork_guard(job.get("if")))
+                expected_runs_on = (
+                    "${{ (github.event_name == 'merge_group' || "
+                    "(inputs.changed-only && needs.select.result == 'success' "
+                    "&& needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' "
+                    f"|| (inputs.{lane}-runs-on != '' && inputs.{lane}-runs-on || inputs.runs-on) }}}}"
+                )
+                self.assertEqual(expected_runs_on, job.get("runs-on"))
 
         on = data.get("on", data.get(True))
         inputs = on["workflow_call"]["inputs"]
@@ -145,6 +174,8 @@ class ForkGuardTests(unittest.TestCase):
                 self.assertIsInstance(description, str)
                 lower = description.lower()
                 self.assertIn("self-hosted", lower)
+                self.assertIn("must be credential-isolated", lower)
+                self.assertIn("ambient host credentials", lower)
                 self.assertNotIn("hosted runners only", lower)
                 self.assertNotIn("hosted-runners-only", lower)
 

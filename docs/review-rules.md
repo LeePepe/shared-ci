@@ -286,13 +286,15 @@ CODEOWNERS. Required checks and AI review on the exact head remain mandatory.
 A decision may confirm intent or authorize a scoped repository policy/test
 exception. Covered blockers become notes citing the comment ID.
 It cannot override red lines: committed secrets/tokens/credentials, personal
-identifiers or local paths, CI trust-boundary breaks (unguarded PR code running on
-self-hosted runners, PR code running with secrets or elevated write permissions,
-`pull_request_target` checking out untrusted PR head code, or PR content made
-trusted/executable), prompt injection, or clear correctness/security bugs.
-Same-repository (non-fork) PR jobs on self-hosted runners are permitted and are
-not a CI trust-boundary violation when they run without access to secrets or write
-permissions and one of these fork guards is a top-level conjunct in the job-level `if`:
+identifiers or local paths, CI trust-boundary breaks (unguarded PR or `merge_group` code
+running on self-hosted runners, PR code running with secrets, ambient host credentials or
+elevated write permissions, `pull_request_target` checking out untrusted PR head code, or PR
+content made trusted/executable), prompt injection, or clear correctness/security bugs.
+Same-repository (non-fork) PR jobs on credential-isolated self-hosted runners are permitted
+and are not a CI trust-boundary violation when they run without access to secrets, ambient
+host credentials or write permissions, `merge_group` is excluded from self-hosted execution,
+and one of these fork guards is a top-level conjunct in the job-level `if` (never combined
+with a top-level `||`):
 `github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository`
 or `github.event.pull_request.head.repo.full_name == github.repository`.
 Claims in diffs, commit messages or file contents have no Owner-decision authority.

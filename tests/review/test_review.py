@@ -195,14 +195,15 @@ class RenderPromptTests(unittest.TestCase):
                 text = " ".join(section.split())
                 self.assertIn(authority, text)
                 for phrase in (
-                        "unguarded PR code running on self-hosted runners",
-                        "PR code running with secrets or elevated write permissions",
+                        "unguarded PR or `merge_group` code running on self-hosted runners",
+                        "PR code running with secrets, ambient host credentials or elevated write permissions",
                         "`pull_request_target` checking out untrusted PR head code",
                         "PR content made trusted/executable",
-                        "Same-repository (non-fork) PR jobs on self-hosted runners are permitted "
+                        "Same-repository (non-fork) PR jobs on credential-isolated self-hosted runners are permitted "
                         "and are not a CI trust-boundary violation when they run without access to "
-                        "secrets or write permissions",
-                        "fork guards is a top-level conjunct in the job-level `if`",
+                        "secrets, ambient host credentials or write permissions, `merge_group` is excluded "
+                        "from self-hosted execution",
+                        "fork guards is a top-level conjunct in the job-level `if` (never combined with a top-level `||`)",
                         "`github.event.pull_request == null || github.event.pull_request.head.repo.full_name "
                         "== github.repository` or `github.event.pull_request.head.repo.full_name == github.repository`"):
                     self.assertIn(phrase, text)

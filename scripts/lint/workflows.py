@@ -59,37 +59,98 @@ def _strip_expression(value: str) -> str:
     return " ".join(value.split())
 
 
+def _advance_quote(text: str, index: int, quote: str) -> tuple[str, int]:
+    """Update quote state at `text[index]` (handles GitHub Actions `''` escaped single quotes)."""
+    char = text[index]
+    if quote:
+        if char == quote:
+            if quote == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                return quote, index + 2
+            return "", index + 1
+        return quote, index + 1
+    if char in "'\"":
+        return char, index + 1
+    return "", index + 1
+
+
 def _unwrap(text: str) -> str:
     text = text.strip()
     while text.startswith("(") and text.endswith(")"):
-        depth = 0
-        for index, char in enumerate(text):
-            depth += char == "("
-            depth -= char == ")"
-            if depth == 0 and index != len(text) - 1:
-                return text
+        depth, bracket, quote, index = 0, 0, "", 0
+        enclosed = True
+        while index < len(text):
+            char = text[index]
+            if quote or char in "'\"":
+                quote, index = _advance_quote(text, index, quote)
+                continue
+            if char == "[":
+                bracket += 1
+            elif char == "]":
+                bracket -= 1
+                if bracket < 0:
+                    enclosed = False
+                    break
+            elif char == "(" and bracket == 0:
+                depth += 1
+            elif char == ")" and bracket == 0:
+                depth -= 1
+                if depth < 0 or (depth == 0 and index != len(text) - 1):
+                    enclosed = False
+                    break
+            index += 1
+        if not enclosed or depth != 0 or bracket != 0 or quote:
+            return text
         text = text[1:-1].strip()
     return text
 
 
-def conjuncts(expression: str) -> list[str]:
-    """Top-level `&&` operands (parentheses and quotes respected)."""
+def _has_top_level_disjunction(expression: str) -> bool:
+    """True when `||` appears at depth 0 outside quotes/brackets (so `&&` operands are not top-level conjuncts)."""
     text = _unwrap(_strip_expression(expression))
-    parts, depth, quote, start, index = [], 0, "", 0, 0
+    depth, bracket, quote, index = 0, 0, "", 0
     while index < len(text):
         char = text[index]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "(":
+        if quote or char in "'\"":
+            quote, index = _advance_quote(text, index, quote)
+            continue
+        if char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
-        elif depth == 0 and text.startswith("&&", index):
+        elif char == "[":
+            bracket += 1
+        elif char == "]":
+            bracket -= 1
+        elif depth == 0 and bracket == 0 and text.startswith("||", index):
+            return True
+        index += 1
+    return False
+
+
+def conjuncts(expression: str) -> list[str]:
+    """Top-level `&&` operands (parentheses, brackets and quotes respected; `||` binds looser than `&&`)."""
+    text = _unwrap(_strip_expression(expression))
+    if _has_top_level_disjunction(text):
+        return [text] if text else []
+    parts, depth, bracket, quote, start, index = [], 0, 0, "", 0, 0
+    while index < len(text):
+        char = text[index]
+        if quote or char in "'\"":
+            quote, index = _advance_quote(text, index, quote)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "[":
+            bracket += 1
+        elif char == "]":
+            bracket -= 1
+        elif depth == 0 and bracket == 0 and text.startswith("&&", index):
             parts.append(text[start:index])
             start = index + 2
-            index += 1
+            index += 2
+            continue
         index += 1
     parts.append(text[start:])
     return [" ".join(_unwrap(part).split()) for part in parts if part.strip()]
