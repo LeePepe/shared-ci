@@ -143,6 +143,32 @@ class ForkGuardTests(unittest.TestCase):
     def test_push_trusted_alternative_accepted(self):
         self.assertEqual([], kinds(self_hosted(f"github.event.pull_request == null || {GUARD}", on="push")))
 
+    def _mutate_job_if(self, text, job_id, new_if):
+        lines = text.splitlines(keepends=True)
+        in_jobs = False
+        in_job = False
+        mutated = False
+        out = []
+        for line in lines:
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if indent == 0 and stripped.startswith("jobs:"):
+                in_jobs = True
+                in_job = False
+            elif in_jobs and indent == 0 and stripped and not stripped.startswith("#"):
+                in_jobs = False
+                in_job = False
+            elif in_jobs and indent == 2 and not stripped.startswith("#"):
+                in_job = stripped.startswith(f"{job_id}:")
+            if in_job and indent == 4 and stripped.startswith("if:"):
+                mutated = True
+                if new_if is not None:
+                    out.append(f"    if: {json.dumps(new_if)}\n")
+                continue
+            out.append(line)
+        self.assertTrue(mutated, f"did not find job-level if: on job {job_id!r}")
+        return "".join(out)
+
     def test_quality_workflow_guarded_self_hosted_contract(self):
         rel = ".github/workflows/quality.yml"
         text = (REPO / rel).read_text(encoding="utf-8")
@@ -151,6 +177,7 @@ class ForkGuardTests(unittest.TestCase):
         data = lint._fm.parse(text)
         self.assertEqual({"contents": "read", "pull-requests": "read"}, data.get("permissions"))
         expected_guard = f"github.event.pull_request == null || {GUARD}"
+        expected_meta_runs_on = "${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}"
         for lane in ("verify", "lint", "build", "test"):
             with self.subTest(lane=lane):
                 job = data["jobs"][lane]
@@ -159,16 +186,18 @@ class ForkGuardTests(unittest.TestCase):
                 self.assertEqual(expected_if, job.get("if"))
                 self.assertTrue(lint.has_fork_guard(job.get("if")))
                 expected_runs_on = (
-                    "${{ (github.event_name == 'merge_group' || "
-                    "(inputs.changed-only && needs.select.result == 'success' "
-                    "&& needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' "
-                    f"|| (inputs.{lane}-runs-on != '' && inputs.{lane}-runs-on || inputs.runs-on) }}}}"
+                    "${{ github.event_name == 'merge_group' && 'ubuntu-latest' || "
+                    "((inputs.changed-only && needs.select.result == 'success' "
+                    "&& needs.select.outputs.any-layer == 'false') && inputs.meta-runs-on "
+                    f"|| (inputs.{lane}-runs-on != '' && inputs.{lane}-runs-on || inputs.runs-on)) }}}}"
                 )
                 self.assertEqual(expected_runs_on, job.get("runs-on"))
 
         on = data.get("on", data.get(True))
         inputs = on["workflow_call"]["inputs"]
-        for name in ("runs-on", "verify-runs-on", "lint-runs-on", "build-runs-on", "test-runs-on"):
+        self.assertEqual("string", inputs["meta-runs-on"].get("type"))
+        self.assertEqual("ubuntu-latest", inputs["meta-runs-on"].get("default"))
+        for name in ("runs-on", "meta-runs-on", "verify-runs-on", "lint-runs-on", "build-runs-on", "test-runs-on"):
             with self.subTest(input_name=name):
                 description = inputs[name].get("description", "")
                 self.assertIsInstance(description, str)
@@ -178,6 +207,113 @@ class ForkGuardTests(unittest.TestCase):
                 self.assertIn("ambient host credentials", lower)
                 self.assertNotIn("hosted runners only", lower)
                 self.assertNotIn("hosted-runners-only", lower)
+        self.assertIn("merge_group", inputs["meta-runs-on"].get("description", "").lower())
+
+        expected_meta_ifs = {
+            "select": expected_guard,
+            "contract": f"inputs.contract-audit && ({expected_guard})",
+            "workflow-lint": f"inputs.workflow-lint && ({expected_guard})",
+            "test-integrity": f"inputs.test-integrity && ({expected_guard})",
+            "aggregate": f"always() && ({expected_guard})",
+        }
+        for job_id, expected_if in expected_meta_ifs.items():
+            with self.subTest(meta_job=job_id):
+                job = data["jobs"][job_id]
+                self.assertNotIn("permissions", job)
+                self.assertEqual(expected_if, job.get("if"))
+                self.assertTrue(lint.has_fork_guard(job.get("if")))
+                self.assertEqual(expected_meta_runs_on, job.get("runs-on"))
+
+        expected_needs = [
+            "select", "verify", "lint", "build", "test", "contract", "workflow-lint", "test-integrity",
+        ]
+        aggregate = data["jobs"]["aggregate"]
+        aggregate_fork = data["jobs"]["aggregate-fork"]
+        self.assertEqual("aggregate", aggregate.get("name"))
+        self.assertEqual("aggregate", aggregate_fork.get("name"))
+        self.assertEqual(expected_needs, aggregate.get("needs"))
+        self.assertEqual(expected_needs, aggregate_fork.get("needs"))
+        self.assertNotIn("permissions", aggregate_fork)
+        self.assertEqual("ubuntu-latest", aggregate_fork.get("runs-on"))
+        self.assertEqual(
+            "always() && github.event.pull_request != null && "
+            "github.event.pull_request.head.repo.full_name != github.repository",
+            aggregate_fork.get("if"),
+        )
+        fork_steps = aggregate_fork.get("steps") or []
+        self.assertTrue(fork_steps)
+        self.assertFalse(any(step.get("continue-on-error") for step in fork_steps))
+        run_steps = [step for step in fork_steps if isinstance(step.get("run"), str)]
+        self.assertTrue(run_steps)
+        with tempfile.TemporaryDirectory() as temp:
+            summary = pathlib.Path(temp) / "summary.md"
+            output = pathlib.Path(temp) / "output.txt"
+            failed = False
+            for step in run_steps:
+                env = {str(k): "" for k in (step.get("env") or {})}
+                env.update({
+                    "PATH": "/usr/bin:/bin:/usr/local/bin",
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "GITHUB_OUTPUT": str(output),
+                })
+                res = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]],
+                                     cwd=temp, env=env, capture_output=True, text=True, timeout=20)
+                if res.returncode != 0:
+                    failed = True
+                    break
+            self.assertTrue(failed, "aggregate-fork must exit non-zero (fail-closed)")
+
+    def test_select_workflow_guarded_self_hosted_contract(self):
+        rel = ".github/workflows/select.yml"
+        text = (REPO / rel).read_text(encoding="utf-8")
+        self.assertEqual([], lint.lint_text(rel, text))
+
+        data = lint._fm.parse(text)
+        self.assertEqual({"contents": "read"}, data.get("permissions"))
+        on = data.get("on", data.get(True))
+        meta_input = on["workflow_call"]["inputs"]["meta-runs-on"]
+        self.assertEqual("string", meta_input.get("type"))
+        self.assertEqual("ubuntu-latest", meta_input.get("default"))
+        description = meta_input.get("description", "")
+        self.assertIsInstance(description, str)
+        lower = description.lower()
+        self.assertIn("self-hosted", lower)
+        self.assertIn("must be credential-isolated", lower)
+        self.assertIn("ambient host credentials", lower)
+        self.assertIn("merge_group", lower)
+        self.assertNotIn("hosted runners only", lower)
+        self.assertNotIn("hosted-runners-only", lower)
+
+        job = data["jobs"]["select"]
+        self.assertNotIn("permissions", job)
+        expected_guard = f"github.event.pull_request == null || {GUARD}"
+        self.assertEqual(expected_guard, job.get("if"))
+        self.assertTrue(lint.has_fork_guard(job.get("if")))
+        self.assertEqual(
+            "${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}",
+            job.get("runs-on"),
+        )
+
+    def test_meta_job_fork_guard_mutations_rejected(self):
+        targets = (
+            (".github/workflows/quality.yml", ("select", "contract", "workflow-lint", "test-integrity", "aggregate")),
+            (".github/workflows/select.yml", ("select",)),
+        )
+        for rel, job_ids in targets:
+            text = (REPO / rel).read_text(encoding="utf-8")
+            data = lint._fm.parse(text)
+            for job_id in job_ids:
+                original_if = data["jobs"][job_id]["if"]
+                with self.subTest(workflow=rel, job=job_id, mutation="drop_if"):
+                    mutated = self._mutate_job_if(text, job_id, None)
+                    findings = lint.lint_text(rel, mutated)
+                    self.assertEqual(["self_hosted_unguarded"], [f["kind"] for f in findings])
+                    self.assertEqual([f"{rel}#{job_id}"], [f["path"] for f in findings])
+                with self.subTest(workflow=rel, job=job_id, mutation="top_level_or_always"):
+                    mutated = self._mutate_job_if(text, job_id, f"{original_if} || always()")
+                    findings = lint.lint_text(rel, mutated)
+                    self.assertEqual(["self_hosted_unguarded"], [f["kind"] for f in findings])
+                    self.assertEqual([f"{rel}#{job_id}"], [f["path"] for f in findings])
 
 
 class PullRequestTargetTests(unittest.TestCase):
