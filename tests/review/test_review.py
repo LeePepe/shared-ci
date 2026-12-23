@@ -180,6 +180,35 @@ class RenderPromptTests(unittest.TestCase):
                          "CI trust-boundary breaks", "prompt injection", "clear correctness/security bugs"):
             self.assertIn(red_line, trusted)
 
+    def test_ci_trust_boundary_distinguishes_guarded_self_hosted_pr_jobs(self):
+        rendered = render_prompt.render(self.TEMPLATE, {})
+        rules = (REPO / "docs" / "review-rules.md").read_text()
+        sections = (
+            ("prompt Owner decisions", rendered.split("## Blocking dimensions", 1)[0],
+             "They cannot override red lines:"),
+            ("prompt Security and privacy", rendered.split("3. Security and privacy:", 1)[1]
+             .split("4. Correctness:", 1)[0], "CI trust-boundary breaks (non-overridable by Owner decisions):"),
+            ("review rules", rules.split("## Owner decision comments", 1)[1], "It cannot override red lines:"),
+        )
+        for name, section, authority in sections:
+            with self.subTest(section=name):
+                text = " ".join(section.split())
+                self.assertIn(authority, text)
+                for phrase in (
+                        "unguarded PR code running on self-hosted runners",
+                        "PR code running with secrets or elevated write permissions",
+                        "`pull_request_target` checking out untrusted PR head code",
+                        "PR content made trusted/executable",
+                        "Same-repository (non-fork) PR jobs on self-hosted runners are permitted "
+                        "and are not a CI trust-boundary violation when they run without access to "
+                        "secrets or write permissions",
+                        "fork guards is a top-level conjunct in the job-level `if`",
+                        "`github.event.pull_request == null || github.event.pull_request.head.repo.full_name "
+                        "== github.repository` or `github.event.pull_request.head.repo.full_name == github.repository`"):
+                    self.assertIn(phrase, text)
+        for text in (rendered, rules):
+            self.assertNotRegex(" ".join(text.split()), r"PR code run(?:ning)? with secrets or on self-hosted runners")
+
     def test_review_rules_require_admitted_owner_decisions_not_author_links(self):
         rules = " ".join((REPO / "docs" / "review-rules.md").read_text().split())
         for phrase in (
