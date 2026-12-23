@@ -681,12 +681,12 @@ class WorkflowTests(unittest.TestCase):
         provider = next(step for step in self.job["steps"] if step.get("with", {}).get("path") == ".shared-ci")
         self.assertEqual("${{ job.workflow_sha }}", provider["with"]["ref"])
         jobs = {"select", "verify", "lint", "build", "test", "contract", "workflow-lint", "test-integrity"}
-        self.assertEqual(jobs | {"aggregate", "aggregate-fork"}, set(self.workflow["jobs"]))
-        self.assertEqual(jobs, set(self.workflow["jobs"]["aggregate"]["needs"]))
-        self.assertEqual(f"always() && ({expected_guard})", self.workflow["jobs"]["aggregate"]["if"])
+        self.assertEqual(jobs | {"aggregate-trusted", "aggregate-fork"}, set(self.workflow["jobs"]))
+        self.assertEqual(jobs, set(self.workflow["jobs"]["aggregate-trusted"]["needs"]))
+        self.assertEqual(f"always() && ({expected_guard})", self.workflow["jobs"]["aggregate-trusted"]["if"])
         self.assertEqual(
-            f"${{{{ ({expected_guard}) && 'aggregate' || 'aggregate-same-repo' }}}}",
-            self.workflow["jobs"]["aggregate"]["name"],
+            f"${{{{ ({expected_guard}) && 'aggregate' || 'aggregate-trusted' }}}}",
+            self.workflow["jobs"]["aggregate-trusted"]["name"],
         )
         aggregate_fork = self.workflow["jobs"]["aggregate-fork"]
         fork_cond = (

@@ -217,7 +217,7 @@ class ForkGuardTests(unittest.TestCase):
             "contract": f"inputs.contract-audit && ({expected_guard})",
             "workflow-lint": f"inputs.workflow-lint && ({expected_guard})",
             "test-integrity": f"inputs.test-integrity && ({expected_guard})",
-            "aggregate": f"always() && ({expected_guard})",
+            "aggregate-trusted": f"always() && ({expected_guard})",
         }
         for job_id, expected_if in expected_meta_ifs.items():
             with self.subTest(meta_job=job_id):
@@ -230,14 +230,15 @@ class ForkGuardTests(unittest.TestCase):
         expected_needs = [
             "select", "verify", "lint", "build", "test", "contract", "workflow-lint", "test-integrity",
         ]
-        aggregate = data["jobs"]["aggregate"]
+        self.assertNotIn("aggregate", data["jobs"])
+        aggregate_trusted = data["jobs"]["aggregate-trusted"]
         aggregate_fork = data["jobs"]["aggregate-fork"]
-        self.assertEqual(expected_needs, aggregate.get("needs"))
+        self.assertEqual(expected_needs, aggregate_trusted.get("needs"))
         self.assertEqual(expected_needs, aggregate_fork.get("needs"))
-        self.assertEqual({"tested-sha": "${{ steps.gate.outputs.tested-sha }}"}, aggregate.get("outputs"))
+        self.assertEqual({"tested-sha": "${{ steps.gate.outputs.tested-sha }}"}, aggregate_trusted.get("outputs"))
         self.assertEqual(
-            f"${{{{ ({expected_guard}) && 'aggregate' || 'aggregate-same-repo' }}}}",
-            aggregate.get("name"),
+            f"${{{{ ({expected_guard}) && 'aggregate' || 'aggregate-trusted' }}}}",
+            aggregate_trusted.get("name"),
         )
         fork_cond = (
             "github.event.pull_request != null && "
@@ -251,10 +252,11 @@ class ForkGuardTests(unittest.TestCase):
         self.assertEqual("ubuntu-latest", aggregate_fork.get("runs-on"))
         self.assertEqual({}, aggregate_fork.get("permissions"))
         self.assertEqual(
-            "${{ jobs.aggregate.outputs.tested-sha }}",
+            "${{ jobs.aggregate-trusted.outputs.tested-sha }}",
             on["workflow_call"]["outputs"]["tested-sha"]["value"],
         )
-        # Evaluate actual parsed name/if/runs-on expressions from quality.yml across event types:
+        # Evaluate actual parsed name/if/runs-on expressions from quality.yml across event types,
+        # covering both evaluated-name and raw-job_id-fallback skipped-job check naming:
         def eval_expr(expr, event_name="pull_request", pr_repo="o/r", meta_runner="ci-light"):
             raw = lint._strip_expression(expr)
             ctx = {
@@ -264,11 +266,11 @@ class ForkGuardTests(unittest.TestCase):
                 "github.event.pull_request.head.repo.full_name": pr_repo or "",
                 "inputs.meta-runs-on": meta_runner,
             }
-            if raw == f"({expected_guard}) && 'aggregate' || 'aggregate-same-repo'":
+            if raw == f"({expected_guard}) && 'aggregate' || 'aggregate-trusted'":
                 cond = ctx["github.event.pull_request"] is None or (
                     ctx["github.event.pull_request.head.repo.full_name"] == ctx["github.repository"]
                 )
-                return "aggregate" if cond else "aggregate-same-repo"
+                return "aggregate" if cond else "aggregate-trusted"
             if raw == f"({fork_cond}) && 'aggregate' || 'aggregate-fork'":
                 cond = ctx["github.event.pull_request"] is not None and (
                     ctx["github.event.pull_request.head.repo.full_name"] != ctx["github.repository"]
@@ -289,21 +291,27 @@ class ForkGuardTests(unittest.TestCase):
             self.fail(f"unexpected workflow expression: {expr!r}")
 
         for event_name, pr_repo, expected_active, expected_runner, expected_names in (
-            ("push", None, "aggregate", "ci-light", ("aggregate", "aggregate-fork")),
-            ("merge_group", None, "aggregate", "ubuntu-latest", ("aggregate", "aggregate-fork")),
-            ("pull_request", "o/r", "aggregate", "ci-light", ("aggregate", "aggregate-fork")),
-            ("pull_request", "fork/r", "aggregate-fork", "ubuntu-latest", ("aggregate-same-repo", "aggregate")),
+            ("push", None, "aggregate-trusted", "ci-light", ("aggregate", "aggregate-fork")),
+            ("merge_group", None, "aggregate-trusted", "ubuntu-latest", ("aggregate", "aggregate-fork")),
+            ("pull_request", "o/r", "aggregate-trusted", "ci-light", ("aggregate", "aggregate-fork")),
+            ("pull_request", "fork/r", "aggregate-fork", "ubuntu-latest", ("aggregate-trusted", "aggregate")),
         ):
             with self.subTest(event_name=event_name, pr_repo=pr_repo):
-                names = (
-                    eval_expr(aggregate["name"], event_name, pr_repo),
+                evaluated_names = (
+                    eval_expr(aggregate_trusted["name"], event_name, pr_repo),
                     eval_expr(aggregate_fork["name"], event_name, pr_repo),
                 )
-                self.assertEqual(expected_names, names)
-                self.assertEqual(1, names.count("aggregate"))
+                self.assertEqual(expected_names, evaluated_names)
+                self.assertEqual(1, evaluated_names.count("aggregate"))
+                fallback_names = tuple(
+                    eval_expr(job["name"], event_name, pr_repo) if eval_expr(job["if"], event_name, pr_repo) else jid
+                    for jid, job in (("aggregate-trusted", aggregate_trusted), ("aggregate-fork", aggregate_fork))
+                )
+                self.assertEqual(expected_names, fallback_names)
+                self.assertEqual(1, fallback_names.count("aggregate"))
                 active = [
                     (jid, eval_expr(job["name"], event_name, pr_repo), eval_expr(job["runs-on"], event_name, pr_repo))
-                    for jid, job in (("aggregate", aggregate), ("aggregate-fork", aggregate_fork))
+                    for jid, job in (("aggregate-trusted", aggregate_trusted), ("aggregate-fork", aggregate_fork))
                     if eval_expr(job["if"], event_name, pr_repo)
                 ]
                 self.assertEqual([(expected_active, "aggregate", expected_runner)], active)
@@ -368,7 +376,7 @@ class ForkGuardTests(unittest.TestCase):
 
     def test_meta_job_fork_guard_mutations_rejected(self):
         targets = (
-            (".github/workflows/quality.yml", ("select", "contract", "workflow-lint", "test-integrity", "aggregate")),
+            (".github/workflows/quality.yml", ("select", "contract", "workflow-lint", "test-integrity", "aggregate-trusted")),
             (".github/workflows/select.yml", ("select",)),
         )
         for rel, job_ids in targets:

@@ -14,16 +14,17 @@ job of [`quality.yml`](../.github/workflows/quality.yml) and in the reusable
 
 Both workflows accept the optional `meta-runs-on` runner label (`ubuntu-latest`
 by default) for `select`. In `quality.yml` it also routes `contract`,
-`workflow-lint`, `test-integrity`, `aggregate`, and short-circuited command
-lanes. Use a GitHub-hosted runner or a credential-isolated repository
-self-hosted runner with no accessible secrets, ambient host credentials, or
-write permissions. These jobs run with read-only workflow permissions and
-enforce the job-level fork guard. On fork PRs, `select.yml` falls back to its
-GitHub-hosted `select-fork` job so workflow outputs remain populated, while
-`quality.yml` switches the `aggregate` display name to `aggregate-fork` on
-`ubuntu-latest` (renaming the skipped same-repo job to `aggregate-same-repo`)
-so `quality / aggregate` fails closed unambiguously without needing a hosted
-runner on trusted events. All `merge_group` jobs stay on `ubuntu-latest`.
+`workflow-lint`, `test-integrity`, `aggregate-trusted` (`quality / aggregate`),
+and short-circuited command lanes. Use a GitHub-hosted runner or a
+credential-isolated repository self-hosted runner with no accessible secrets,
+ambient host credentials, or write permissions. These jobs run with read-only
+workflow permissions and enforce the job-level fork guard. On fork PRs,
+`select.yml` falls back to its GitHub-hosted `select-fork` job so workflow
+outputs remain populated, while `quality.yml` publishes `quality / aggregate`
+only from its GitHub-hosted `aggregate-fork` job (leaving `aggregate-trusted`
+skipped under its non-colliding ID/name) so `quality / aggregate` fails closed
+unambiguously without needing a hosted runner on trusted events. All
+`merge_group` jobs stay on `ubuntu-latest`.
 
 1. Changed files: `git diff --name-only --no-renames merge-base(base, head)..head`
    for `pull_request` / `pull_request_target`. Renames count old and new path.

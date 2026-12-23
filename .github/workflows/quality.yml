@@ -28,7 +28,7 @@ on:
         type: string
         default: ubuntu-latest
       meta-runs-on:
-        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Every job using `meta-runs-on` enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions, and routes `merge_group` events to `ubuntu-latest`. On fork PRs, `aggregate-fork` runs on `ubuntu-latest` with empty permissions under display name `aggregate` (while the skipped same-repo job uses display name `aggregate-same-repo`) so `quality / aggregate` fails closed unambiguously without touching self-hosted runners or hosted runners on trusted events."
+        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate-trusted`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Every job using `meta-runs-on` enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions, and routes `merge_group` events to `ubuntu-latest`. On fork PRs, `aggregate-fork` runs on `ubuntu-latest` with empty permissions under display name `aggregate` (while skipped `aggregate-trusted` cannot emit `aggregate`) so `quality / aggregate` fails closed unambiguously without touching self-hosted runners or hosted runners on trusted events."
         type: string
         default: ubuntu-latest
       setup-command:
@@ -106,7 +106,7 @@ on:
     outputs:
       tested-sha:
         description: Commit SHA every selected lane verified (empty unless aggregate passed).
-        value: ${{ jobs.aggregate.outputs.tested-sha }}
+        value: ${{ jobs.aggregate-trusted.outputs.tested-sha }}
       selection:
         description: JSON selection record of the select job (mode, full, layers, reason, triggers, changed files).
         value: ${{ jobs.select.outputs.selection }}
@@ -475,8 +475,8 @@ jobs:
           python3 -I -B .shared-ci/scripts/quality/test_integrity.py --base "$BASE_SHA" --head "$HEAD_SHA" \
             --live-body
 
-  aggregate:
-    name: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && 'aggregate' || 'aggregate-same-repo' }}
+  aggregate-trusted:
+    name: ${{ (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) && 'aggregate' || 'aggregate-trusted' }}
     needs: [select, verify, lint, build, test, contract, workflow-lint, test-integrity]
     if: always() && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
