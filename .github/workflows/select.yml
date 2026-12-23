@@ -12,6 +12,10 @@ name: select
 on:
   workflow_call:
     inputs:
+      meta-runs-on:
+        description: "Runner label for the `select` job. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. The job enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions. `merge_group` events use `ubuntu-latest`."
+        type: string
+        default: ubuntu-latest
       force-full-paths:
         description: Extra glob patterns (whitespace separated) whose change forces a full run, on top of the built-in list.
         type: string
@@ -53,7 +57,8 @@ permissions:
 
 jobs:
   select:
-    runs-on: ubuntu-latest
+    if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 10
     outputs:
       selection: ${{ steps.select.outputs.selection }}

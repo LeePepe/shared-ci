@@ -27,6 +27,10 @@ on:
         description: "Runner label for command lanes. Supports GitHub-hosted runner labels or a repository self-hosted runner label (such as self-hosted). Any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions; each command lane also enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions, and routes `merge_group` events to `ubuntu-latest`. Per-lane `*-runs-on` overrides `runs-on` when non-empty."
         type: string
         default: ubuntu-latest
+      meta-runs-on:
+        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. These jobs enforce the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions. `merge_group` events and the fail-closed aggregate check for fork PRs use `ubuntu-latest`."
+        type: string
+        default: ubuntu-latest
       setup-command:
         description: Optional command run before every command lane (install toolchains, deps).
         type: string
@@ -113,7 +117,8 @@ permissions:
 
 jobs:
   select:
-    runs-on: ubuntu-latest
+    if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 10
     outputs:
       selection: ${{ steps.select.outputs.selection }}
@@ -183,8 +188,8 @@ jobs:
   verify:
     needs: select
     if: "!cancelled() && inputs.verify-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
-    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.verify-runs-on != '' && inputs.verify-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes use meta-runs-on; merge_group always uses ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || ((inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && inputs.meta-runs-on || (inputs.verify-runs-on != '' && inputs.verify-runs-on || inputs.runs-on)) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -230,8 +235,8 @@ jobs:
   lint:
     needs: select
     if: "!cancelled() && inputs.lint-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
-    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.lint-runs-on != '' && inputs.lint-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes use meta-runs-on; merge_group always uses ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || ((inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && inputs.meta-runs-on || (inputs.lint-runs-on != '' && inputs.lint-runs-on || inputs.runs-on)) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -274,8 +279,8 @@ jobs:
   build:
     needs: select
     if: "!cancelled() && inputs.build-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
-    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.build-runs-on != '' && inputs.build-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes use meta-runs-on; merge_group always uses ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || ((inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && inputs.meta-runs-on || (inputs.build-runs-on != '' && inputs.build-runs-on || inputs.runs-on)) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -318,8 +323,8 @@ jobs:
   test:
     needs: select
     if: "!cancelled() && inputs.test-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
-    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.test-runs-on != '' && inputs.test-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes use meta-runs-on; merge_group always uses ubuntu-latest.
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || ((inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && inputs.meta-runs-on || (inputs.test-runs-on != '' && inputs.test-runs-on || inputs.runs-on)) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -360,8 +365,8 @@ jobs:
         run: bash -euo pipefail -c "$COMMAND"
 
   contract:
-    if: inputs.contract-audit
-    runs-on: ubuntu-latest
+    if: inputs.contract-audit && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 15
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -392,8 +397,8 @@ jobs:
         run: python3 .shared-ci/scripts/context/_context.py audit
 
   workflow-lint:
-    if: inputs.workflow-lint
-    runs-on: ubuntu-latest
+    if: inputs.workflow-lint && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 10
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -424,8 +429,8 @@ jobs:
         run: python3 .shared-ci/scripts/lint/workflows.py --root .
 
   test-integrity:
-    if: inputs.test-integrity
-    runs-on: ubuntu-latest
+    if: inputs.test-integrity && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 10
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -473,8 +478,8 @@ jobs:
   aggregate:
     name: aggregate
     needs: [select, verify, lint, build, test, contract, workflow-lint, test-integrity]
-    if: always()
-    runs-on: ubuntu-latest
+    if: always() && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
     timeout-minutes: 10
     outputs:
       tested-sha: ${{ steps.gate.outputs.tested-sha }}
@@ -512,3 +517,15 @@ jobs:
           TEST_INTEGRITY_SELECTED: ${{ inputs.test-integrity }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 .shared-ci/scripts/quality/gate_actions.py
+
+  aggregate-fork:
+    name: aggregate
+    needs: [select, verify, lint, build, test, contract, workflow-lint, test-integrity]
+    if: always() && github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail closed on fork pull requests
+        run: |
+          echo '::error::Fork pull requests cannot satisfy guarded quality lanes; re-open from a branch in this repository.'
+          exit 1

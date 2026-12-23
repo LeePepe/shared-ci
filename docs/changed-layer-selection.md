@@ -12,6 +12,16 @@ closed, lanes that always report, and an aggregate that knows the difference.
 job of [`quality.yml`](../.github/workflows/quality.yml) and in the reusable
 [`select.yml`](../.github/workflows/select.yml), both at the pinned SHA.
 
+Both workflows accept the optional `meta-runs-on` runner label (`ubuntu-latest`
+by default) for `select`. In `quality.yml` it also routes `contract`,
+`workflow-lint`, `test-integrity`, `aggregate`, and short-circuited command
+lanes. Use a GitHub-hosted runner or a credential-isolated repository
+self-hosted runner with no accessible secrets, ambient host credentials, or
+write permissions. These jobs run with read-only workflow permissions and
+skip fork PRs. The standalone selector's callers should run their own lanes
+in full if selection is skipped; `quality.yml` fails its aggregate check on
+`ubuntu-latest` for fork PRs. All `merge_group` jobs stay on `ubuntu-latest`.
+
 1. Changed files: `git diff --name-only --no-renames merge-base(base, head)..head`
    for `pull_request` / `pull_request_target`. Renames count old and new path.
 2. Each path goes through the pinned resolver (`scripts/context resolve`). A
@@ -127,7 +137,8 @@ In `quality.yml` the verify/lint/build/test lanes follow this pattern (they
 short-circuit only when **no** layer is selected; when some are, the command
 gets `CI_SELECTED_LAYERS` and `CI_SELECTION_FULL` and runs, and
 `scripts/verify --selected` from the template runs just those layers). A
-short-circuited lane moves to `ubuntu-latest` because it only prints a line.
+short-circuited lane moves to `inputs.meta-runs-on` (`ubuntu-latest` by default,
+except `merge_group`, which always stays on `ubuntu-latest`).
 
 Matrix callers keep the matrix unconditional: every leg expands, and each leg
 checks its own membership at step level.

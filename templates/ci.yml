@@ -23,9 +23,12 @@ jobs:
       # GitHub-hosted runner label or a repository self-hosted runner label
       # (such as `self-hosted`). Any self-hosted runner MUST be credential-isolated
       # with no accessible secrets, ambient host credentials, or write permissions;
-      # quality.yml also guards command lanes to same-repository PRs and non-PR
-      # events with read-only workflow permissions.
+      # quality.yml guards command lanes and meta jobs to same-repository PRs
+      # and non-PR events with read-only workflow permissions.
       runs-on: macos-15
+      # Optional runner label for meta/policy jobs and short-circuited lanes.
+      # Merge queue runs and the fork PR aggregate stay on ubuntu-latest.
+      # meta-runs-on: ubuntu-latest
       setup-command: ""
       # changed-only (v0.2.0+): run only the layers the PR diff touches, plus
       # their dependents. A PR that touches no layer short-circuits the command
@@ -44,6 +47,8 @@ jobs:
   #
   # select:
   #   uses: LeePepe/shared-ci/.github/workflows/select.yml@<40-char-sha>
+  #   with:
+  #     meta-runs-on: ubuntu-latest  # optional; same runner requirements as above
   #
   # package:
   #   name: SPM ${{ matrix.package }}
