@@ -18,9 +18,11 @@ by default) for `select`. In `quality.yml` it also routes `contract`,
 lanes. Use a GitHub-hosted runner or a credential-isolated repository
 self-hosted runner with no accessible secrets, ambient host credentials, or
 write permissions. These jobs run with read-only workflow permissions and
-skip fork PRs. The standalone selector's callers should run their own lanes
-in full if selection is skipped; `quality.yml` fails its aggregate check on
-`ubuntu-latest` for fork PRs. All `merge_group` jobs stay on `ubuntu-latest`.
+enforce the job-level fork guard. On fork PRs, `select.yml` falls back to its
+GitHub-hosted `select-fork` job so workflow outputs remain populated, while
+`quality.yml` leaves `aggregate` skipped (never satisfied) and fails closed in
+`aggregate-fork` on `ubuntu-latest`. All `merge_group` jobs stay on
+`ubuntu-latest`.
 
 1. Changed files: `git diff --name-only --no-renames merge-base(base, head)..head`
    for `pull_request` / `pull_request_target`. Renames count old and new path.

@@ -233,10 +233,10 @@ class ForkGuardTests(unittest.TestCase):
         aggregate = data["jobs"]["aggregate"]
         aggregate_fork = data["jobs"]["aggregate-fork"]
         self.assertEqual("aggregate", aggregate.get("name"))
-        self.assertEqual("aggregate", aggregate_fork.get("name"))
+        self.assertNotIn("name", aggregate_fork)
         self.assertEqual(expected_needs, aggregate.get("needs"))
-        self.assertEqual(expected_needs, aggregate_fork.get("needs"))
-        self.assertNotIn("permissions", aggregate_fork)
+        self.assertNotIn("needs", aggregate_fork)
+        self.assertEqual({}, aggregate_fork.get("permissions"))
         self.assertEqual("ubuntu-latest", aggregate_fork.get("runs-on"))
         self.assertEqual(
             "always() && github.event.pull_request != null && "
@@ -287,6 +287,7 @@ class ForkGuardTests(unittest.TestCase):
         self.assertNotIn("hosted runners only", lower)
         self.assertNotIn("hosted-runners-only", lower)
 
+        self.assertEqual({"select", "select-fork"}, set(data["jobs"]))
         job = data["jobs"]["select"]
         self.assertNotIn("permissions", job)
         expected_guard = f"github.event.pull_request == null || {GUARD}"
@@ -296,6 +297,21 @@ class ForkGuardTests(unittest.TestCase):
             "${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}",
             job.get("runs-on"),
         )
+        fork_job = data["jobs"]["select-fork"]
+        self.assertNotIn("permissions", fork_job)
+        self.assertEqual(
+            "github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository",
+            fork_job.get("if"),
+        )
+        self.assertEqual("ubuntu-latest", fork_job.get("runs-on"))
+        self.assertEqual(job.get("outputs"), fork_job.get("outputs"))
+        self.assertEqual(job.get("steps"), fork_job.get("steps"))
+        outputs = on["workflow_call"]["outputs"]
+        for out_name in job["outputs"]:
+            self.assertEqual(
+                f"${{{{ jobs.select.outputs.{out_name} || jobs.select-fork.outputs.{out_name} }}}}",
+                outputs[out_name]["value"],
+            )
 
     def test_meta_job_fork_guard_mutations_rejected(self):
         targets = (

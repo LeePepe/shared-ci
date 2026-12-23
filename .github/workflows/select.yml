@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       meta-runs-on:
-        description: "Runner label for the `select` job. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. The job enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions. `merge_group` events use `ubuntu-latest`."
+        description: "Runner label for the `select` job. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Same-repository and non-PR runs enforce the built-in job-level fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions; `merge_group` events and fork pull requests run on `ubuntu-latest` so callers always receive valid selector outputs."
         type: string
         default: ubuntu-latest
       force-full-paths:
@@ -23,34 +23,34 @@ on:
     outputs:
       full:
         description: "'true' when every layer runs (non-PR event, doubtful diff, resolver or git error)."
-        value: ${{ jobs.select.outputs.full }}
+        value: ${{ jobs.select.outputs.full || jobs.select-fork.outputs.full }}
       any-layer:
         description: "'true' when at least one layer is selected."
-        value: ${{ jobs.select.outputs.any-layer }}
+        value: ${{ jobs.select.outputs.any-layer || jobs.select-fork.outputs.any-layer }}
       layers:
         description: JSON list of selected layer IDs (every layer when full).
-        value: ${{ jobs.select.outputs.layers }}
+        value: ${{ jobs.select.outputs.layers || jobs.select-fork.outputs.layers }}
       layers-space:
         description: Selected layer IDs separated by single spaces.
-        value: ${{ jobs.select.outputs.layers-space }}
+        value: ${{ jobs.select.outputs.layers-space || jobs.select-fork.outputs.layers-space }}
       changed-layers:
         description: JSON list of directly changed leaf layers.
-        value: ${{ jobs.select.outputs.changed-layers }}
+        value: ${{ jobs.select.outputs.changed-layers || jobs.select-fork.outputs.changed-layers }}
       changed-layers-space:
         description: Directly changed leaf layer IDs separated by single spaces.
-        value: ${{ jobs.select.outputs.changed-layers-space }}
+        value: ${{ jobs.select.outputs.changed-layers-space || jobs.select-fork.outputs.changed-layers-space }}
       unaffected-layers:
         description: JSON list of known layers outside the selected dependent closure.
-        value: ${{ jobs.select.outputs.unaffected-layers }}
+        value: ${{ jobs.select.outputs.unaffected-layers || jobs.select-fork.outputs.unaffected-layers }}
       unaffected-layers-space:
         description: Known unaffected layer IDs separated by single spaces.
-        value: ${{ jobs.select.outputs.unaffected-layers-space }}
+        value: ${{ jobs.select.outputs.unaffected-layers-space || jobs.select-fork.outputs.unaffected-layers-space }}
       reason:
         description: One-line human-readable reason for the selection.
-        value: ${{ jobs.select.outputs.reason }}
+        value: ${{ jobs.select.outputs.reason || jobs.select-fork.outputs.reason }}
       selection:
         description: Full JSON selection record (mode, full, layers, reason, triggers, changed files, head).
-        value: ${{ jobs.select.outputs.selection }}
+        value: ${{ jobs.select.outputs.selection || jobs.select-fork.outputs.selection }}
 
 permissions:
   contents: read
@@ -59,6 +59,54 @@ jobs:
   select:
     if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-latest' || inputs.meta-runs-on }}
+    timeout-minutes: 10
+    outputs:
+      selection: ${{ steps.select.outputs.selection }}
+      full: ${{ steps.select.outputs.full }}
+      any-layer: ${{ steps.select.outputs.any-layer }}
+      layers: ${{ steps.select.outputs.layers }}
+      layers-space: ${{ steps.select.outputs.layers-space }}
+      changed-layers: ${{ steps.select.outputs.changed-layers }}
+      changed-layers-space: ${{ steps.select.outputs.changed-layers-space }}
+      unaffected-layers: ${{ steps.select.outputs.unaffected-layers }}
+      unaffected-layers-space: ${{ steps.select.outputs.unaffected-layers-space }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out shared-ci at the pinned SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-ci
+          persist-credentials: false
+      - name: Confirm shared-ci revision
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          case "$WORKFLOW_SHA" in *[!0-9a-f]*|"") echo "::error::job.workflow_sha unavailable"; exit 1 ;; esac
+          [ "${#WORKFLOW_SHA}" -eq 40 ] && [ -n "$WORKFLOW_REPOSITORY" ] || { echo "::error::shared-ci identity unavailable"; exit 1; }
+          [ "$(git -C .shared-ci rev-parse HEAD)" = "$WORKFLOW_SHA" ] || { echo "::error::.shared-ci is not $WORKFLOW_SHA"; exit 1; }
+      - name: Select changed layers
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
+        run: |
+          python3 .shared-ci/scripts/select/layers.py --event "$EVENT" \
+            --base "$BASE_SHA" --head "$HEAD_SHA" --force-full-paths "$FORCE_FULL_PATHS" \
+            --github-output "$GITHUB_OUTPUT" --step-summary "$GITHUB_STEP_SUMMARY"
+
+  select-fork:
+    if: github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       selection: ${{ steps.select.outputs.selection }}

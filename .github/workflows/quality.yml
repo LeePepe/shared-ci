@@ -28,7 +28,7 @@ on:
         type: string
         default: ubuntu-latest
       meta-runs-on:
-        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. These jobs enforce the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions. `merge_group` events and the fail-closed aggregate check for fork PRs use `ubuntu-latest`."
+        description: "Runner label for meta/policy jobs (`select`, `contract`, `workflow-lint`, `test-integrity`, `aggregate`) and short-circuited command lanes. Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions. Meta jobs enforce the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions; `merge_group` events use `ubuntu-latest`, and fork PRs skip `aggregate` (leaving `quality / aggregate` unsatisfied) while failing closed in `aggregate-fork` on `ubuntu-latest`."
         type: string
         default: ubuntu-latest
       setup-command:
@@ -519,13 +519,12 @@ jobs:
         run: python3 .shared-ci/scripts/quality/gate_actions.py
 
   aggregate-fork:
-    name: aggregate
-    needs: [select, verify, lint, build, test, contract, workflow-lint, test-integrity]
     if: always() && github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    permissions: {}
     timeout-minutes: 5
     steps:
       - name: Fail closed on fork pull requests
         run: |
-          echo '::error::Fork pull requests cannot satisfy guarded quality lanes; re-open from a branch in this repository.'
+          echo "::error::Fork pull requests are not executed on guarded quality lanes; a maintainer must re-open the change from a branch in this repository."
           exit 1

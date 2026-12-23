@@ -685,9 +685,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(jobs, set(self.workflow["jobs"]["aggregate"]["needs"]))
         self.assertEqual(f"always() && ({expected_guard})", self.workflow["jobs"]["aggregate"]["if"])
         aggregate_fork = self.workflow["jobs"]["aggregate-fork"]
-        self.assertEqual("aggregate", aggregate_fork["name"])
+        self.assertNotIn("name", aggregate_fork)
         self.assertEqual("ubuntu-latest", aggregate_fork["runs-on"])
-        self.assertEqual(jobs, set(aggregate_fork["needs"]))
+        self.assertEqual({}, aggregate_fork["permissions"])
+        self.assertNotIn("needs", aggregate_fork)
         self.assertEqual(
             "always() && github.event.pull_request != null && "
             "github.event.pull_request.head.repo.full_name != github.repository",
