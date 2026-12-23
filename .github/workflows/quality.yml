@@ -24,7 +24,7 @@ on:
   workflow_call:
     inputs:
       runs-on:
-        description: GitHub-hosted runner label for command lanes (build/test run on hosted runners only).
+        description: "Runner label for command lanes. Supports GitHub-hosted runner labels or a repository self-hosted runner label (such as self-hosted). Any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions; each command lane also enforces the built-in job-level same-repository fork guard `(github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)` and read-only workflow permissions, and routes `merge_group` events to `ubuntu-latest`. Per-lane `*-runs-on` overrides `runs-on` when non-empty."
         type: string
         default: ubuntu-latest
       setup-command:
@@ -36,24 +36,28 @@ on:
         type: string
         default: scripts/verify --all
       verify-runs-on:
+        description: "Optional runner label override for the verify lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions (protected by the job-level same-repository fork guard and read-only permissions)."
         type: string
         default: ""
       lint-command:
         type: string
         default: ""
       lint-runs-on:
+        description: "Optional runner label override for the lint lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions (protected by the job-level same-repository fork guard and read-only permissions)."
         type: string
         default: ""
       build-command:
         type: string
         default: ""
       build-runs-on:
+        description: "Optional runner label override for the build lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions (protected by the job-level same-repository fork guard and read-only permissions)."
         type: string
         default: ""
       test-command:
         type: string
         default: ""
       test-runs-on:
+        description: "Optional runner label override for the test lane when non-empty (overrides `runs-on`). Supports GitHub-hosted or repository self-hosted runner labels; any self-hosted runner MUST be credential-isolated with no accessible secrets, ambient host credentials, or write permissions (protected by the job-level same-repository fork guard and read-only permissions)."
         type: string
         default: ""
       contract-audit:
@@ -179,8 +183,8 @@ jobs:
   verify:
     needs: select
     if: "!cancelled() && inputs.verify-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # A short-circuited lane only reports its reason, so it uses a small hosted runner.
-    runs-on: ${{ (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && 'ubuntu-latest' || (inputs.verify-runs-on != '' && inputs.verify-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
+    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.verify-runs-on != '' && inputs.verify-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -226,8 +230,8 @@ jobs:
   lint:
     needs: select
     if: "!cancelled() && inputs.lint-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # A short-circuited lane only reports its reason, so it uses a small hosted runner.
-    runs-on: ${{ (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && 'ubuntu-latest' || (inputs.lint-runs-on != '' && inputs.lint-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
+    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.lint-runs-on != '' && inputs.lint-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -270,8 +274,8 @@ jobs:
   build:
     needs: select
     if: "!cancelled() && inputs.build-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # A short-circuited lane only reports its reason, so it uses a small hosted runner.
-    runs-on: ${{ (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && 'ubuntu-latest' || (inputs.build-runs-on != '' && inputs.build-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
+    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.build-runs-on != '' && inputs.build-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
@@ -314,8 +318,8 @@ jobs:
   test:
     needs: select
     if: "!cancelled() && inputs.test-command != '' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)"
-    # A short-circuited lane only reports its reason, so it uses a small hosted runner.
-    runs-on: ${{ (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false') && 'ubuntu-latest' || (inputs.test-runs-on != '' && inputs.test-runs-on || inputs.runs-on) }}
+    # Short-circuited lanes and merge_group runs (which lack pull_request fork context) use a hosted runner.
+    runs-on: ${{ (github.event_name == 'merge_group' || (inputs.changed-only && needs.select.result == 'success' && needs.select.outputs.any-layer == 'false')) && 'ubuntu-latest' || (inputs.test-runs-on != '' && inputs.test-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       tested-sha: ${{ steps.sha.outputs.tested-sha }}
