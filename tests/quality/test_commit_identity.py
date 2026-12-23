@@ -662,7 +662,8 @@ class WorkflowTests(unittest.TestCase):
                                      ("commit-identity-allow", "string", "")):
             self.assertEqual(kind, inputs[name]["type"])
             self.assertEqual(default, inputs[name]["default"])
-        self.assertNotIn("if", self.job)
+        expected_guard = "github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository"
+        self.assertEqual(expected_guard, self.job["if"])
         self.assertNotIn("if", self.step)
         self.assertNotIn("continue-on-error", self.step)
         self.assertEqual("${{ inputs.commit-identity }}", self.step["env"]["ENABLED"])
@@ -680,9 +681,23 @@ class WorkflowTests(unittest.TestCase):
         provider = next(step for step in self.job["steps"] if step.get("with", {}).get("path") == ".shared-ci")
         self.assertEqual("${{ job.workflow_sha }}", provider["with"]["ref"])
         jobs = {"select", "verify", "lint", "build", "test", "contract", "workflow-lint", "test-integrity"}
-        self.assertEqual(jobs | {"aggregate"}, set(self.workflow["jobs"]))
-        self.assertEqual(jobs, set(self.workflow["jobs"]["aggregate"]["needs"]))
-        self.assertEqual("always()", self.workflow["jobs"]["aggregate"]["if"])
+        self.assertEqual(jobs | {"aggregate-trusted", "aggregate-fork"}, set(self.workflow["jobs"]))
+        self.assertEqual(jobs, set(self.workflow["jobs"]["aggregate-trusted"]["needs"]))
+        self.assertEqual(f"always() && ({expected_guard})", self.workflow["jobs"]["aggregate-trusted"]["if"])
+        self.assertEqual(
+            f"${{{{ ({expected_guard}) && 'aggregate' || 'aggregate-trusted' }}}}",
+            self.workflow["jobs"]["aggregate-trusted"]["name"],
+        )
+        aggregate_fork = self.workflow["jobs"]["aggregate-fork"]
+        fork_cond = (
+            "github.event.pull_request != null && "
+            "github.event.pull_request.head.repo.full_name != github.repository"
+        )
+        self.assertEqual(f"${{{{ ({fork_cond}) && 'aggregate' || 'aggregate-fork' }}}}", aggregate_fork["name"])
+        self.assertEqual("ubuntu-latest", aggregate_fork["runs-on"])
+        self.assertEqual({}, aggregate_fork["permissions"])
+        self.assertEqual(jobs, set(aggregate_fork["needs"]))
+        self.assertEqual(f"always() && {fork_cond}", aggregate_fork["if"])
 
     def test_workflow_step_propagates_pass_failure_and_git_error(self):
         self.assertEqual(0, self.run_step(self.repo.commit()).returncode)
