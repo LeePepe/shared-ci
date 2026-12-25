@@ -30,6 +30,24 @@ INSTRUCTIONS = {
         "Do not rescan unchanged code; the full PR diff is context only."),
     "reuse": "The head and all review inputs are unchanged; reuse the previous verdict without model execution.",
 }
+FALLBACK_CODES = {
+    "API_ERROR", "AUTHOR_UNTRUSTED", "EDITOR_UNTRUSTED", "EDITOR_MISSING",
+    "STATE_INVALID", "BASE_CHANGED", "HEAD_NOT_ANCESTOR", "PROVIDER_CHANGED",
+    "RULES_OR_INPUT_CHANGED", "SCOPE_CHANGED", "NO_PREVIOUS_STATE",
+}
+ESCALATING_FALLBACK_CODES = {
+    "API_ERROR", "AUTHOR_UNTRUSTED", "EDITOR_UNTRUSTED", "EDITOR_MISSING", "STATE_INVALID",
+}
+TRUSTED_ACTOR = "github-actions"
+
+
+class FallbackError(ValueError):
+    def __init__(self, code: str, message: str = "fallback", prior_fallbacks: int = 0):
+        super().__init__(message)
+        self.code = code
+        self.prior_fallbacks = prior_fallbacks
+
+
 V2 = (
     " On re-review, blockers are delta-introduced problems, unresolved previous findings, "
     "Target acceptance failures, red-line violations and any security/privacy/data-loss problem. "
@@ -67,12 +85,77 @@ def decode(body: str) -> dict:
     return value
 
 
-def previous(marker: str) -> dict | None:
-    """Read newest matching comment; verify bot authorship AND last editor.
+def _fallback_count(state: dict) -> int:
+    value = state.get("consecutive_fallbacks", 0)
+    code = state.get("fallback_reason_code")
+    return (value if type(value) is int and value >= 0
+            and isinstance(code, str) and code in ESCALATING_FALLBACK_CODES else 0)
 
-    REST's author field alone cannot detect a repository writer editing a bot
-    comment. GraphQL editor is required for an updated sticky record.
-    """
+
+def _validate_state(state: dict) -> None:
+    sys.path.insert(0, str(pathlib.Path(__file__).parent))
+    from verdict import validate
+    try:
+        if (any(not isinstance(state.get(key), str)
+                for key in ("repo", "pr", "head", "provider", "trusted_actor"))
+                or not re.fullmatch(r"[0-9a-f]{40}", state["head"])
+                or any(not isinstance(state.get(key), str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", state[key])
+                       for key in ("rule_version", "effective_review_input_hash"))):
+            raise ValueError("invalid review identity")
+        inputs = state["inputs"]
+        if (not isinstance(inputs, dict)
+                or set(inputs) != {"title", "body", "rules", "owner", "base"}
+                or any(not isinstance(inputs[key], str) for key in ("title", "body", "rules", "owner"))):
+            raise ValueError("invalid input snapshot")
+        base = inputs["base"]
+        if (not isinstance(base, dict) or set(base) != {"sha", "ref", "merge_base"}
+                or not isinstance(base["sha"], str)
+                or not re.fullmatch(r"[0-9a-f]{40}", base["sha"])
+                or (base["ref"] is not None and not isinstance(base["ref"], str))
+                or (base["merge_base"] is not None
+                    and (not isinstance(base["merge_base"], str)
+                         or not re.fullmatch(r"[0-9a-f]{40}", base["merge_base"])))):
+            raise ValueError("invalid base snapshot")
+        effective = state["effective_review_inputs"]
+        if (not isinstance(effective, dict)
+                or set(effective) != {"title_hash", "body_hash", "scope", "rules_hash",
+                                      "owner_hash", "base", "provider"}):
+            raise ValueError("invalid effective inputs")
+        scope = effective["scope"]
+        if scope is not None and (
+                not isinstance(scope, dict) or set(scope) != {"paths", "acceptance"}
+                or any(not isinstance(scope[key], list) or not scope[key]
+                       or any(not isinstance(value, str) for value in scope[key])
+                       for key in ("paths", "acceptance"))):
+            raise ValueError("invalid scope snapshot")
+        validate(state["verdict"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise FallbackError("STATE_INVALID") from error
+
+
+def _comment_state(comment: dict) -> dict:
+    author, editor = comment["author"], comment["editor"]
+    if author is None or author.get("login") not in BOT_LOGINS:
+        raise FallbackError("AUTHOR_UNTRUSTED")
+    if comment["createdAt"] != comment["updatedAt"] and editor is None:
+        raise FallbackError("EDITOR_MISSING")
+    if editor is not None and editor.get("login") not in BOT_LOGINS:
+        raise FallbackError("EDITOR_UNTRUSTED")
+    try:
+        state = decode(comment["body"])
+        _validate_state(state)
+    except (ValueError, TypeError, zlib.error) as error:
+        raise FallbackError("STATE_INVALID") from error
+    if state["repo"] != os.environ["BASE_REPO"] or state["pr"] != os.environ["PR_NUMBER"]:
+        raise FallbackError("STATE_INVALID")
+    if state["trusted_actor"] != TRUSTED_ACTOR:
+        raise FallbackError("STATE_INVALID")
+    return state
+
+
+def previous(marker: str) -> dict | None:
+    """Read the newest matching comment and retain the last valid bot count."""
     owner, name = os.environ["BASE_REPO"].split("/")
     query = """query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
       repository(owner:$owner,name:$name) { pullRequest(number:$number) {
@@ -82,35 +165,56 @@ def previous(marker: str) -> dict | None:
         }
       } }
     }"""
-    cursor, latest = None, None
-    while True:
-        args = ["gh", "api", "graphql", "-f", "query=" + query,
-                "-f", "owner=" + owner, "-f", "name=" + name,
-                "-F", "number=" + os.environ["PR_NUMBER"]]
-        if cursor:
-            args += ["-f", "cursor=" + cursor]
-        response = json.loads(subprocess.run(args, check=True, capture_output=True,
-                                            encoding="utf-8", timeout=60).stdout)
-        if response.get("errors"):
-            raise ValueError("comment API errors")
-        page = response["data"]["repository"]["pullRequest"]["comments"]
-        for comment in page["nodes"]:
-            if comment["body"].startswith(marker + "\n"):
-                latest = comment
-        info = page["pageInfo"]
-        if not info["hasNextPage"]:
-            break
-        if not info["endCursor"] or cursor == info["endCursor"]:
-            raise ValueError("comment pagination did not advance")
-        cursor = info["endCursor"]
-    if latest is None:
-        return None
-    editor = latest["editor"]
-    if ((latest["author"] or {}).get("login") not in BOT_LOGINS
-            or (editor is not None and editor.get("login") not in BOT_LOGINS)
-            or (latest["createdAt"] != latest["updatedAt"] and editor is None)):
-        raise ValueError("sticky review author/editor is not the Actions bot")
-    return decode(latest["body"])
+    cursor, latest, latest_error, latest_valid_count = None, None, None, 0
+    cursors = set()
+    try:
+        while True:
+            args = ["gh", "api", "graphql", "-f", "query=" + query,
+                    "-f", "owner=" + owner, "-f", "name=" + name,
+                    "-F", "number=" + os.environ["PR_NUMBER"]]
+            if cursor:
+                args += ["-f", "cursor=" + cursor]
+            response = json.loads(subprocess.run(args, check=True, capture_output=True,
+                                                encoding="utf-8", timeout=60).stdout)
+            if not isinstance(response, dict):
+                raise FallbackError("API_ERROR")
+            if response.get("errors"):
+                raise FallbackError("API_ERROR")
+            page = response["data"]["repository"]["pullRequest"]["comments"]
+            if not isinstance(page["nodes"], list):
+                raise FallbackError("API_ERROR")
+            for comment in page["nodes"]:
+                if (not isinstance(comment, dict) or not isinstance(comment["body"], str)
+                        or any(comment[key] is not None and not isinstance(comment[key], dict)
+                               for key in ("author", "editor"))
+                        or any(not isinstance(comment[key], str) for key in ("createdAt", "updatedAt"))):
+                    raise FallbackError("API_ERROR")
+                if not comment["body"].startswith(marker + "\n"):
+                    continue
+                try:
+                    latest = _comment_state(comment)
+                    latest_valid_count = _fallback_count(latest)
+                    latest_error = None
+                except FallbackError as error:
+                    latest, latest_error = None, error
+            info = page["pageInfo"]
+            if type(info["hasNextPage"]) is not bool:
+                raise FallbackError("API_ERROR")
+            if not info["hasNextPage"]:
+                break
+            if not isinstance(info["endCursor"], str) or not info["endCursor"] or info["endCursor"] in cursors:
+                raise FallbackError("API_ERROR")
+            cursor = info["endCursor"]
+            cursors.add(cursor)
+    except FallbackError as error:
+        error.prior_fallbacks = latest_valid_count
+        raise
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise FallbackError("API_ERROR", prior_fallbacks=latest_valid_count) from error
+    if latest_error is not None:
+        latest_error.prior_fallbacks = latest_valid_count
+        raise latest_error
+    return latest
 
 
 def provider_digest() -> str:
@@ -126,60 +230,128 @@ def provider_digest() -> str:
     return digest.hexdigest()
 
 
+def _fallback_message(code: str) -> str:
+    messages = {
+        "API_ERROR": "Sticky review API failed; full review fallback.",
+        "AUTHOR_UNTRUSTED": "Sticky review author is untrusted; full review fallback.",
+        "EDITOR_UNTRUSTED": "Sticky review editor is untrusted; full review fallback.",
+        "EDITOR_MISSING": "Sticky review editor is missing; full review fallback.",
+        "STATE_INVALID": "Sticky review state is invalid; full review fallback.",
+        "BASE_CHANGED": "Review base or merge-base changed; full review fallback.",
+        "HEAD_NOT_ANCESTOR": "Previous head is not an ancestor; full review fallback.",
+        "PROVIDER_CHANGED": "Review provider changed; full review fallback.",
+        "RULES_OR_INPUT_CHANGED": "Effective review inputs changed; re-review required.",
+        "NO_PREVIOUS_STATE": "Initial full review: no previous sticky review state.",
+        "SCOPE_CHANGED": "Target scope changed; full review fallback.",
+    }
+    return messages.get(code, "Review state unavailable; full review fallback.")
+
+
+def _normalized_body(body: str) -> str:
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    normalized = "\n".join(line.rstrip(" \t") for line in lines).strip("\n")
+    # Up to three initial spaces are Markdown padding; four spaces denote code.
+    normalized = re.sub(r"\A {1,3}(?=\S)", "", normalized)
+    return re.sub(r"\n{3,}", "\n\n", normalized)
+
+
+def _effective_inputs(inputs: dict, scope: dict | None, provider: str) -> dict:
+    return {"title_hash": hashlib.sha256(inputs["title"].encode()).hexdigest(),
+            "body_hash": hashlib.sha256(inputs["body"].encode()).hexdigest(), "scope": scope,
+            "rules_hash": hashlib.sha256(inputs["rules"].encode()).hexdigest(),
+            "owner_hash": hashlib.sha256(inputs["owner"].encode()).hexdigest(),
+            "base": inputs["base"], "provider": provider}
+
+
 def prepare(work: pathlib.Path, marker: str) -> None:
     pr = json.loads((work / "pr.json").read_text(encoding="utf-8"))
-    inputs = {"title": pr["title"], "body": pr["body"],
+    inputs = {"title": " ".join((pr.get("title") or "").split()),
+              "body": _normalized_body(pr.get("body") or ""),
               "base": {"sha": os.environ["BASE_SHA"], "ref": (pr.get("base") or {}).get("ref"),
                        "merge_base": None},
               "rules": (work / "rules").read_bytes().decode("utf-8"),
               "owner": (work / "owner").read_bytes().decode("utf-8")}
     current = {"repo": os.environ["BASE_REPO"], "pr": os.environ["PR_NUMBER"],
-               "head": os.environ["HEAD_SHA"], "inputs": inputs, "provider": provider_digest()}
-    mode, reason, old, delta, changes = "full", "", None, "", {}
+               "head": os.environ["HEAD_SHA"], "inputs": inputs, "provider": provider_digest(),
+               "rule_version": hashlib.sha256(inputs["rules"].encode()).hexdigest(),
+               "trusted_actor": TRUSTED_ACTOR}
+    mode, reason_code, old, prior_fallbacks, delta, changes = "full", "NO_PREVIOUS_STATE", None, 0, "", {}
+    scope = json.loads((work / "scope.json").read_text(encoding="utf-8"))
+    declaration = {key: scope[key] for key in ("paths", "acceptance")} if scope is not None else None
     try:
         merge_base = subprocess.run(["git", "merge-base", inputs["base"]["sha"], current["head"]],
                                     capture_output=True, encoding="utf-8", timeout=60)
-        if merge_base.returncode != 1:  # No common ancestor uses the caller's two-dot diff.
-            merge_base.check_returncode()
+        if merge_base.returncode not in (0, 1):
+            raise FallbackError("STATE_INVALID")
         inputs["base"]["merge_base"] = merge_base.stdout.strip() if merge_base.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise FallbackError("STATE_INVALID") from error
+    current["effective_review_inputs"] = _effective_inputs(inputs, declaration, current["provider"])
+    current["effective_review_input_hash"] = hashlib.sha256(
+        canonical(current["effective_review_inputs"])).hexdigest()
+    try:
         old = previous(marker)
-        if old is not None:
-            if any(old[key] != current[key] for key in ("repo", "pr", "provider")):
-                raise ValueError("previous review identity/provider differs")
-            if not re.fullmatch(r"[0-9a-f]{40}", old["head"]):
-                raise ValueError("previous head is invalid")
-            if set(old["inputs"]) != set(inputs):
-                raise ValueError("previous input snapshot is incomplete")
-            # Import only this trusted provider, including under python -I.
-            sys.path.insert(0, str(pathlib.Path(__file__).parent))
-            from verdict import validate
-            validate(old["verdict"])
+        if old is None:
+            pass
+        else:
+            prior_fallbacks = _fallback_count(old)
+            if old.get("provider") != current["provider"]:
+                raise FallbackError("PROVIDER_CHANGED")
+            old_base = old["inputs"]["base"]
+            if (old_base.get("sha") != inputs["base"]["sha"]
+                    or old_base.get("merge_base") != inputs["base"]["merge_base"]):
+                raise FallbackError("BASE_CHANGED", prior_fallbacks=prior_fallbacks)
+            if old["rule_version"] != current["rule_version"]:
+                raise FallbackError("RULES_OR_INPUT_CHANGED", prior_fallbacks=prior_fallbacks)
+            old_effective = old["effective_review_inputs"]
+            if (old_effective != _effective_inputs(old["inputs"], old_effective["scope"], old["provider"])
+                    or old["effective_review_input_hash"] != hashlib.sha256(canonical(old_effective)).hexdigest()
+                    or old["rule_version"] != old_effective["rules_hash"]):
+                raise FallbackError("STATE_INVALID")
             changes = {key: {"previous": old["inputs"][key], "current": value}
                        for key, value in inputs.items() if old["inputs"][key] != value}
-            if any(old["inputs"]["base"][key] != inputs["base"][key]
-                   for key in ("sha", "merge_base")):
-                mode, old, changes = "fallback", None, {}
-                reason = "Review base or merge-base changed; full review fallback."
-            elif old["head"] == current["head"]:
-                mode = "inputs" if changes else "reuse"
+            if old_effective["scope"] != declaration:
+                raise FallbackError("SCOPE_CHANGED", prior_fallbacks=prior_fallbacks)
+            if old["head"] == current["head"]:
+                if not changes:
+                    mode = "reuse"
+                else:
+                    mode, reason_code = "inputs", "RULES_OR_INPUT_CHANGED"
             else:
-                exists = subprocess.run(["git", "cat-file", "-e", old["head"] + "^{commit}"],
-                                        capture_output=True).returncode == 0
-                if not exists:
-                    subprocess.run(["git", "fetch", "--no-tags", "--depth=200", "origin", old["head"]],
+                try:
+                    exists = subprocess.run(["git", "cat-file", "-e", old["head"] + "^{commit}"],
+                                            capture_output=True, timeout=60).returncode == 0
+                    if not exists:
+                        subprocess.run(["git", "fetch", "--no-tags", "--depth=200", "origin", old["head"]],
+                                       check=True, capture_output=True, timeout=60)
+                    subprocess.run(["git", "merge-base", "--is-ancestor", old["head"], current["head"]],
                                    check=True, capture_output=True, timeout=60)
-                # A three-dot repair diff is complete only for a descendant head.
-                subprocess.run(["git", "merge-base", "--is-ancestor", old["head"], current["head"]],
-                               check=True, capture_output=True, timeout=60)
-                delta = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv",
-                                        old["head"] + "..." + current["head"]],
-                                       check=True, capture_output=True, encoding="utf-8", timeout=60).stdout
+                    delta = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv",
+                                            old["head"] + "..." + current["head"]],
+                                           check=True, capture_output=True, encoding="utf-8", timeout=60).stdout
+                except (OSError, subprocess.SubprocessError) as error:
+                    raise FallbackError("HEAD_NOT_ANCESTOR", prior_fallbacks=prior_fallbacks) from error
                 mode = "delta"
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, zlib.error):
+    except FallbackError as error:
+        reason_code = error.code
+        prior_fallbacks = max(prior_fallbacks, error.prior_fallbacks)
         mode, old, changes = "fallback", None, {}
-        # No API response, comment body or arbitrary exception text in trusted instructions/logs.
-        reason = "Previous sticky review state could not be loaded or validated; full review fallback."
-    plan = {"mode": mode, "reason": reason, "current": current, "previous": old}
+    if mode == "reuse":
+        reason = "Reused previous conclusion: same head and unchanged review inputs; no rescan."
+    elif mode == "delta":
+        reason = "Re-review of previous findings and repair delta; full diff is context only."
+    elif mode == "inputs":
+        reason = "Re-review of changed review inputs and previous findings; unchanged code was not rescanned."
+    else:
+        reason = _fallback_message(reason_code)
+    if mode == "fallback" and reason_code in ESCALATING_FALLBACK_CODES:
+        consecutive_fallbacks = prior_fallbacks + 1
+    else:
+        consecutive_fallbacks = 0
+    plan = {"mode": mode, "reason": reason, "fallback_reason_code": reason_code if mode == "fallback" else None,
+            "consecutive_fallbacks": consecutive_fallbacks,
+            "infra_escalation_recommended": consecutive_fallbacks >= 3,
+            "current": current, "previous": old}
     (work / "round.json").write_bytes(canonical(plan))
     (work / "round-mode").write_text(mode, encoding="utf-8")
     (work / "round-instructions").write_text(
@@ -190,7 +362,9 @@ def prepare(work: pathlib.Path, marker: str) -> None:
     (work / "round-data").write_text("> " + json.dumps(data, ensure_ascii=True), encoding="utf-8")
     if mode == "reuse":
         (work / "verdict.json").write_bytes(canonical(old["verdict"]))
-    print(f"[codex-review] review mode: {mode}")
+    print(f"[codex-review] review mode: {mode} reason_code={plan['fallback_reason_code']} "
+          f"consecutive_fallbacks={consecutive_fallbacks} "
+          f"infra_escalation_recommended={plan['infra_escalation_recommended']}")
 
 
 def finish(work: pathlib.Path) -> None:
@@ -203,7 +377,11 @@ def finish(work: pathlib.Path) -> None:
     }[plan["mode"]]
     body += "\nReview round: " + notice + "\n"
     if (work / "effective-verdict.json").exists():
-        state = {**plan["current"], "verdict": json.loads((work / "effective-verdict.json").read_text())}
+        state = {**plan["current"],
+                 "verdict": json.loads((work / "effective-verdict.json").read_text()),
+                 "fallback_reason_code": plan["fallback_reason_code"],
+                 "consecutive_fallbacks": plan["consecutive_fallbacks"],
+                 "infra_escalation_recommended": plan["infra_escalation_recommended"]}
         try:
             encoded = encode(state)
             if len((body + encoded).encode("utf-8")) > 65000:
