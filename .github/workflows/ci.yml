@@ -20,16 +20,18 @@ concurrency:
 
 jobs:
   quality:
-    uses: LeePepe/shared-ci/.github/workflows/quality.yml@838e10a059979e6732446cb26edc95d173cc7e3a
+    uses: LeePepe/shared-ci/.github/workflows/quality.yml@5cf248425305d25b6dbcf0fa176bc71d80eaef03
     with:
-      runs-on: ubuntu-latest
+      runs-on: ci-light
+      meta-runs-on: ci-light
       verify-command: scripts/verify --all
       contract-audit: true
       workflow-lint: true
 
   # Advisory smoke test of THIS commit's reusable workflows with changed-only
   # selection. Never required: a commit cannot approve itself, so the pinned
-  # `quality` job above stays the gate.
+  # `quality` job above stays the gate. Candidate calls evaluate PR-head
+  # workflow files, so keep them on hosted runners rather than self-hosted pools.
   candidate:
     uses: ./.github/workflows/quality.yml
     with:

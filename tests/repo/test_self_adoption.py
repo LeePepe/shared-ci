@@ -12,7 +12,7 @@ import unittest
 from fixture import ContractRepo, OTHER, REPO, environment, run_bounded
 
 
-PROVIDER = "838e10a059979e6732446cb26edc95d173cc7e3a"
+PROVIDER = "5cf248425305d25b6dbcf0fa176bc71d80eaef03"
 GUIDE = "docs/repository-guide.md"
 METADATA = ".github/repo-contract.json"
 SPEC = importlib.util.spec_from_file_location(
@@ -151,20 +151,21 @@ class SelfAdoptionTests(unittest.TestCase):
         self.assertEqual({
             "quality": {
                 "uses": f"LeePepe/shared-ci/.github/workflows/quality.yml@{PROVIDER}",
-                "with": {"runs-on": "ubuntu-latest", "verify-command": "scripts/verify --all",
+                "with": {"runs-on": "ci-light", "meta-runs-on": "ci-light",
+                         "verify-command": "scripts/verify --all",
                          "contract-audit": True, "workflow-lint": True}},
             "candidate": {
                 "uses": "./.github/workflows/quality.yml",
-                "with": {"runs-on": "ubuntu-latest", "changed-only": True,
-                         "verify-command": "scripts/verify", "contract-audit": True,
-                         "workflow-lint": True}},
+                "with": {"runs-on": "ubuntu-latest",
+                         "changed-only": True, "verify-command": "scripts/verify",
+                         "contract-audit": True, "workflow-lint": True}},
             "candidate-select": {"uses": "./.github/workflows/select.yml"},
         }, ci["jobs"])
 
-    def test_review_caller_preserves_enable_guard_and_privileges(self):
+    def test_review_caller_preserves_gate_and_privileges(self):
         review = yaml.parse((self.repo.root / ".github/workflows/review.yml").read_text(encoding="utf-8"))
         self.assertEqual({"contents": "read", "pull-requests": "write"}, review["permissions"])
-        self.assertEqual({"pull_request_target": {
+        self.assertEqual({"pull_request": {
             "types": ["opened", "synchronize", "reopened", "edited"], "branches": ["main"]}}, review["on"])
         self.assertEqual({"codex-review-target", "codex-review-gate", "kimi-review"},
                          set(review["jobs"]))
@@ -178,7 +179,6 @@ class SelfAdoptionTests(unittest.TestCase):
                                       ("kimi-review", "kimi", {"rules-file": GUIDE})):
             with self.subTest(job=job):
                 self.assertEqual({
-                    "if": "vars.SHARED_CI_REVIEW_RUNNER == 'true'",
                     "uses": f"LeePepe/shared-ci/.github/workflows/{reviewer}-review.yml@{PROVIDER}",
                     "with": inputs,
                 }, review["jobs"][job])

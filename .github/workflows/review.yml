@@ -1,15 +1,17 @@
 name: review
 
 # AI review for shared-ci's own PRs (dogfood; pinned to an earlier commit).
-# pull_request_target evaluates this file from main, so it takes effect after merge.
+# Uses standard `pull_request` so GitHub Actions allows reusable-workflow calls
+# without `pull_request_target` restrictions. Both reusable workflows enforce a
+# top-level same-repository fork guard and check out the trusted base commit.
 # Codex review runs on the shared-ci self-hosted runner, whose service environment
-# selects the review provider (no launcher script). Review callers run when the
-# repository variable SHARED_CI_REVIEW_RUNNER is 'true'; otherwise the callers
-# skip rather than queue forever. The hosted Codex completion gate fails closed
-# on that skip. Kimi remains advisory and does not delay the gate.
-# Requiring the new check needs separate approved settings and live readback.
+# selects the review provider (no launcher script). GitHub Actions rejects `vars.*`
+# in reusable-workflow caller `if:` conditions (`startup_failure`), so callers run
+# unconditionally while `codex-review-gate` fails closed unless Codex succeeds.
+# Kimi remains advisory and does not delay the gate.
+# Requiring the check needs separate approved settings and live readback.
 on:
-  pull_request_target:
+  pull_request:
     # edited fires only for title/body/base changes; all change review input (base changes the diff).
     # Never conditionally skip review/gate on edits: skipped required jobs count as passing and
     # the newest check run wins, so a base retarget could turn a failing gate green.
@@ -28,8 +30,7 @@ concurrency:
 
 jobs:
   codex-review-target:
-    if: vars.SHARED_CI_REVIEW_RUNNER == 'true'
-    uses: LeePepe/shared-ci/.github/workflows/codex-review.yml@838e10a059979e6732446cb26edc95d173cc7e3a
+    uses: LeePepe/shared-ci/.github/workflows/codex-review.yml@5cf248425305d25b6dbcf0fa176bc71d80eaef03
     with:
       codex-bin: /opt/homebrew/bin/codex
       rules-file: docs/repository-guide.md
@@ -60,7 +61,6 @@ jobs:
           esac
 
   kimi-review:
-    if: vars.SHARED_CI_REVIEW_RUNNER == 'true'
-    uses: LeePepe/shared-ci/.github/workflows/kimi-review.yml@838e10a059979e6732446cb26edc95d173cc7e3a
+    uses: LeePepe/shared-ci/.github/workflows/kimi-review.yml@5cf248425305d25b6dbcf0fa176bc71d80eaef03
     with:
       rules-file: docs/repository-guide.md

@@ -8,7 +8,7 @@
 
 ## Protocol
 
-- For the common development protocol: [Pinned agent protocol](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/agent-protocol.md).
+- For the common development protocol: [Pinned agent protocol](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/agent-protocol.md).
 - For provider versus candidate authority: [Protocol and self-adoption](docs/repository-guide.md#protocol).
 
 ## Verify
