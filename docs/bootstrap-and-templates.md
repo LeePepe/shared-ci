@@ -2,10 +2,10 @@
 
 This is a proposed generation/migration kit, not provider self-adoption, a release
 or a consumer rollout. The supported metadata and parallel-runner baseline is
-published, self-adopted commit `838e10a059979e6732446cb26edc95d173cc7e3a`. Its
-[contract](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/repo-contract.md#opt-in-metadata-and-directory-audit)
+published, self-adopted commit `5cf248425305d25b6dbcf0fa176bc71d80eaef03`. Its
+[contract](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/repo-contract.md#opt-in-metadata-and-directory-audit)
 is authoritative for metadata support; read the versioned
-[AI usage bundle](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/USAGE.md)
+[AI usage bundle](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/USAGE.md)
 as well. Older providers do not acquire metadata or runner support retroactively.
 
 ## Generate together

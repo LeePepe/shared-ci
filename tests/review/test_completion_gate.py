@@ -18,7 +18,7 @@ SPEC = importlib.util.spec_from_file_location(
     "gate_frontmatter", REPO / "scripts" / "context" / "_frontmatter.py")
 frontmatter = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frontmatter)
-PIN = "838e10a059979e6732446cb26edc95d173cc7e3a"
+PIN = "5cf248425305d25b6dbcf0fa176bc71d80eaef03"
 
 
 class CompletionGateTests(unittest.TestCase):
@@ -55,8 +55,8 @@ class CompletionGateTests(unittest.TestCase):
         self.assertEqual(2, gate["timeout-minutes"])
         self.step()  # No checkout, action, secrets, model, or conditional step.
 
-    def test_review_trigger_and_conditional_pinned_callers_are_preserved(self):
-        self.assertEqual({"pull_request_target": {
+    def test_review_trigger_and_pinned_callers_are_preserved(self):
+        self.assertEqual({"pull_request": {
             "types": ["opened", "synchronize", "reopened", "edited"], "branches": ["main"]}},
             self.workflow["on"])
         self.assertEqual({"codex-review-target", "codex-review-gate", "kimi-review"},
@@ -68,9 +68,8 @@ class CompletionGateTests(unittest.TestCase):
                 ("kimi-review", "kimi-review.yml", {"rules-file": "docs/repository-guide.md"})):
             with self.subTest(job=job_id):
                 job = self.jobs[job_id]
-                self.assertEqual({"if", "uses", "with"}, set(job))
+                self.assertEqual({"uses", "with"}, set(job))
                 self.assertEqual(inputs, job["with"])
-                self.assertEqual("vars.SHARED_CI_REVIEW_RUNNER == 'true'", job["if"])
                 self.assertTrue(job["uses"].endswith(
                     "/.github/workflows/" + filename + "@" + PIN))
                 self.assertEqual(
@@ -351,15 +350,10 @@ class ReviewEditWorkflowTests(unittest.TestCase):
         }
 
     def test_review_events_include_all_input_edits(self):
-        expected_triggers = {
-            ".github/workflows/review.yml": "pull_request_target",
-            "templates/review.yml": "pull_request",
-        }
         for path, workflow in self.workflows.items():
             with self.subTest(workflow=path):
-                event = expected_triggers[path]
                 self.assertEqual(
-                    {event: {
+                    {"pull_request": {
                         "types": ["opened", "synchronize", "reopened", "edited"],
                         "branches": ["main"],
                     }},

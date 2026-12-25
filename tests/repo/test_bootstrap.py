@@ -11,7 +11,7 @@ import unittest
 from fixture import AGENTS, ContractRepo, PIN, REPO, environment, run_bounded
 
 # Published, self-adopted provider supporting metadata and multi-layer context run.
-PROVIDER = "838e10a059979e6732446cb26edc95d173cc7e3a"
+PROVIDER = "5cf248425305d25b6dbcf0fa176bc71d80eaef03"
 
 
 class BootstrapTests(unittest.TestCase):

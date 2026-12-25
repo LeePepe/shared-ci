@@ -5,8 +5,8 @@ AGENTS indexes it.
 
 ## Protocol
 
-The [pinned common protocol](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/agent-protocol.md)
-and [pinned repository contract](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/repo-contract.md)
+The [pinned common protocol](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/agent-protocol.md)
+and [pinned repository contract](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/repo-contract.md)
 govern development; local [protocol source](../ai/agent-protocol.md),
 [contract source](../ai/repo-contract.md) and surface contracts are candidates,
 not overrides. The complete selected protocol below supports tool-free review;
@@ -125,25 +125,20 @@ and live reviewer acceptance remain separate/setup-held, never inferred from nat
 - `quality / aggregate`
 
 Pinned `quality` supplies the aggregate, including selected integrity results.
-`candidate` and `candidate-select` remain advisory/nonrequired; a candidate cannot
-approve itself. Effective server-required contexts need fresh leader/Owner
-readback, not source declarations.
+`candidate` and `candidate-select` remain advisory on hosted runners; a
+candidate cannot approve itself. Effective server-required contexts need fresh
+leader/Owner readback, not source declarations.
 
-[Review caller](../.github/workflows/review.yml) jobs run only when
-`SHARED_CI_REVIEW_RUNNER` is `true` and a trusted runner is available; skips never
-prove model completion. Inline `codex-review-gate` always runs hosted with empty
-permissions, depends only on Codex and accepts only explicit `success`.
-Skipped/failed/cancelled/unavailable Codex review fails it. Owner approval and
-Kimi success cannot substitute; Kimi remains advisory and does not delay it.
-Completion requires non-skipped current-head evidence. Server enforcement needs
-specific Owner settings authorization and fresh readback; source approval and
-the gate's existence do not install it.
+[Review caller](../.github/workflows/review.yml) runs on `pull_request` using a
+same-repo runner; skips never prove model completion. Hosted `codex-review-gate`
+always runs with empty permissions, depends only on Codex and accepts only
+explicit `success`; skipped/failed/cancelled/unavailable Codex fails it. Owner
+approval and Kimi success never substitute; Kimi stays advisory. Completion
+requires non-skipped current-head evidence. Server enforcement needs Owner settings authorization and fresh readback; source approval does not install it.
 
-Both reviewers receive this guide as `rules-file`, but `pull_request_target`
-uses trusted-main configuration and the guide's immutable `BASE_SHA` Git blob,
-not checkout/index/head. A guide added in a PR is unavailable on base. Source,
-local passes and hosted quality cannot prove reviewer enablement/acceptance;
-separate trusted setup and actual current-head evidence are required.
+Both reviewers receive this guide as `rules-file` from the immutable `BASE_SHA`
+Git blob, never checkout/index/head. A PR-added guide is absent on base. Local
+passes and hosted quality never prove live reviewer acceptance on current head.
 
 Selected review rules must be a regular base-tree file with 1..24,000 UTF-8
 bytes. Missing/invalid/oversized explicit rules stop before either model without
@@ -165,8 +160,8 @@ Approved exceptions: none.
 
 [Repository metadata](../.github/repo-contract.json) is the machine authority:
 schema 1, guide `docs/repository-guide.md`, `shared_ci`
-`838e10a059979e6732446cb26edc95d173cc7e3a`, and an empty `dependencies` map.
-The [versioned provider docs](https://github.com/LeePepe/shared-ci/tree/838e10a059979e6732446cb26edc95d173cc7e3a/ai/)
+`5cf248425305d25b6dbcf0fa176bc71d80eaef03`, and an empty `dependencies` map.
+The [versioned provider docs](https://github.com/LeePepe/shared-ci/tree/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/)
 describe that provider. Record shared-ci only in `shared_ci`, never a duplicate
 library entry. Self-adoption changes no product consumer pin and installs nothing.
 
@@ -215,15 +210,16 @@ When it conflicts with the repository's own red lines, the stricter rule wins.
 ## 2. Develop against the repository contract
 
 - Read the repository's layer map and development/PR guide under the
-  [repository development contract](https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/repo-contract.md#repository-development-contract).
+  [repository development contract](https://github.com/LeePepe/shared-ci/blob/5cf248425305d25b6dbcf0fa176bc71d80eaef03/ai/repo-contract.md#repository-development-contract).
   Define one goal for the requested outcome and choose a PR kind from that guide.
   Layer boundaries and PR conventions belong to the repository, not the agent's role.
-- **Dev Team:** Planner maps requirements/spec acceptance to single-goal tasks,
-  passes the existing spec/plan gate, and TL dispatches FS. FS implements
-  the assigned task; a gap returns through TL to Planner. A task cannot redefine
-  the repository's architecture or PR policy.
+- **Dev Team:** `M2-Dispatcher` (`m2-dispatcher`) aligns and freezes the Goal
+  spec, and `M1-Steering` (`team-lead`) coordinates `Writer` and `Reviewer`
+  slices (`1 Goal = 1 Branch / 最多 1 PR`, with no standalone `Planner` loop).
+  `Writer` implements assigned tasks; a spec gap returns through `M1-Steering`.
+  A task cannot redefine the repository's architecture or PR policy.
 - **Other agents:** follow the same repository contract directly for the user's
-  request; a Dev Team Planner task graph is not required. If repository rules are
+  request; a Dev Team Goal/Task ledger is not required. If repository rules are
   missing or contradictory, identify that contract gap rather than inventing a
   private convention. Existing authorization and review protections still apply.
 - Use `scripts/context/resolve <path> --format layer` and the owning layer's
