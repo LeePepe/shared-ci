@@ -82,7 +82,7 @@ class CompletionGateTests(unittest.TestCase):
             (REPO / ".github" / "workflows" / "codex-review.yml").read_text())
         codex = workflow["jobs"]["codex-review"]
         self.assertEqual(
-            "github.event_name == 'pull_request_target' && "
+            "(github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && "
             "github.event.pull_request.head.repo.full_name == github.repository",
             codex["if"])
         self.assertEqual("${{ fromJSON(inputs.runs-on) }}", codex["runs-on"])
@@ -136,7 +136,7 @@ class KimiAvailabilityWorkflowTests(unittest.TestCase):
         jobs = workflow["jobs"]
         self.assertEqual({"kimi-execute", "kimi-review"}, set(jobs))
         probe, review = jobs["kimi-execute"], jobs["kimi-review"]
-        guard = ("github.event_name == 'pull_request_target' && "
+        guard = ("(github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && "
                  "github.event.pull_request.head.repo.full_name == github.repository")
         self.assertEqual(guard + " && !github.event.pull_request.draft", probe["if"])
         self.assertEqual(["kimi-execute"], review["needs"])
@@ -251,8 +251,8 @@ class KimiExecutionCompletionTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
 
-    def final_result(self, step_outputs, execution_result="success"):
-        values = {"github.event_name": "pull_request_target",
+    def final_result(self, step_outputs, execution_result="success", event_name="pull_request"):
+        values = {"github.event_name": event_name,
                   "github.event.pull_request.head.repo.full_name": "o/r",
                   "github.repository": "o/r"}
         for job_id, job in self.jobs.items():
@@ -269,8 +269,14 @@ class KimiExecutionCompletionTests(unittest.TestCase):
                 return term[1:-1]
             return values[term]  # Unknown/new expression syntax fails the test.
 
-        enabled = all(value(left) == value(right) for left, right in (
-            clause.split(" == ") for clause in self.jobs["kimi-review"]["if"].split(" && ")))
+        def eval_clause(clause):
+            clause = clause.strip()
+            if clause.startswith("(") and clause.endswith(")"):
+                return any(eval_clause(part) for part in clause[1:-1].split(" || "))
+            left, right = clause.split(" == ")
+            return value(left) == value(right)
+
+        enabled = all(eval_clause(clause) for clause in self.jobs["kimi-review"]["if"].split(" && "))
         return execution_result if enabled else "skipped"
 
     def run_execution(self, *, remove_cli=False, raw=None, **overrides):
@@ -328,6 +334,13 @@ class KimiExecutionCompletionTests(unittest.TestCase):
             with self.subTest(completed=completed):
                 self.assertEqual("skipped", self.final_result(
                     {"probe": {"available": "true"}, "review": {"completed": completed}}))
+        for event_name, expected in (("pull_request", "success"),
+                                     ("pull_request_target", "success"),
+                                     ("push", "skipped")):
+            with self.subTest(event_name=event_name):
+                self.assertEqual(expected, self.final_result(
+                    {"probe": {"available": "true"}, "review": {"completed": "true"}},
+                    event_name=event_name))
 
 
 class ReviewEditWorkflowTests(unittest.TestCase):
@@ -338,11 +351,19 @@ class ReviewEditWorkflowTests(unittest.TestCase):
         }
 
     def test_review_events_include_all_input_edits(self):
+        expected_triggers = {
+            ".github/workflows/review.yml": "pull_request_target",
+            "templates/review.yml": "pull_request",
+        }
         for path, workflow in self.workflows.items():
             with self.subTest(workflow=path):
+                event = expected_triggers[path]
                 self.assertEqual(
-                    ["opened", "synchronize", "reopened", "edited"],
-                    workflow["on"]["pull_request_target"]["types"])
+                    {event: {
+                        "types": ["opened", "synchronize", "reopened", "edited"],
+                        "branches": ["main"],
+                    }},
+                    workflow["on"])
 
     def test_review_callers_and_gate_never_skip_based_on_event(self):
         for path, workflow in self.workflows.items():

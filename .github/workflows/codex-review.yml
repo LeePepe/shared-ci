@@ -1,7 +1,7 @@
 name: codex-review
 
-# Reusable required AI review gate. Call it from a `pull_request_target`
-# workflow on the default branch (templates/review.yml). Safety properties:
+# Reusable required AI review gate. Call it from a `pull_request` or
+# `pull_request_target` workflow (templates/review.yml). Safety properties:
 #   * job-level fork guard: fork PRs never reach the self-hosted runner;
 #   * the workspace is the TRUSTED BASE commit; PR head is fetched as objects
 #     and read only as a diff, never checked out or executed;
@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   codex-review:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
@@ -92,7 +92,7 @@ jobs:
         run: bash .shared-ci/scripts/review/codex-review.sh
 
   codex-review-fork:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - run: |
